@@ -8,6 +8,9 @@ test("tells pull requests and commits from repositories", () => {
   expect(parseChange("o/r@1a2b3c4")).toMatchObject({ kind: "commit" });
   for (const text of ["o/r", "https://github.com/o/r", "https://github.com/o/r/pull/new", "o/r@main", "diff --git a/x b/x"]) expect(parseChange(text)).toBeNull();
   expect(parseRepo("https://github.com/o/r/tree/main/src")).toBe("o/r");
+  // In an address, `..` would lead to another part of GitHub.
+  for (const text of ["../..", "o/..", "./r"]) expect(parseRepo(text)).toBeNull();
+  expect(parseChange("../..#12")).toBeNull();
 });
 
 /** A folder as the browser hands it over: at most two entries per read. */

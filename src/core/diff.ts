@@ -44,7 +44,7 @@ export function readHunks(lines: string[]): Hunk[] {
   return hunks;
 }
 
-const unquote = (path: string) => (path.startsWith('"') ? path.slice(1, -1).replace(/\\(.)/g, "$1") : path.replace(/\t.*$/, ""));
+const unquote = (path: string) => (path.startsWith('"') ? path.slice(1, -1).replace(/\\(.)/g, "$1") : path.split("\t")[0]);
 /** `a/src/x.py` is `src/x.py`, and `/dev/null` is no file at all. */
 const cleanPath = (path: string) => (unquote(path) === "/dev/null" ? null : unquote(path).replace(/^[abciwo]\//, ""));
 

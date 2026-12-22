@@ -25,9 +25,12 @@ const MAX_STEPS = 9;
 /** One word each, whatever their capitals say. */
 const BRANDS = /GitHub|GitLab|JavaScript|TypeScript|GraphQL|OAuth|WebSocket|YouTube|PayPal|PostgreSQL|MySQL|MongoDB|SQLite|RegExp|IPv/g;
 
+/** No real name or simple type is longer, and very long ones would hold up the page. */
+const MAX_WORDS = 300;
+
 /** `getUserName` and `get_user_name` become "get user name". */
 export function plainWords(name: string): string {
-  return name
+  return name.slice(0, MAX_WORDS)
     .replace(BRANDS, (word) => `${word[0]}${word.slice(1).toLowerCase()}`)
     .replace(/([a-z\d])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
@@ -129,7 +132,7 @@ const TYPES: Record<string, string> = {
 
 /** A written type in plain words, or undefined when it can't be said simply. */
 function plainType(type: string | undefined): string | undefined {
-  if (!type) return undefined;
+  if (!type || type.length > MAX_WORDS) return undefined;
   const bare = type.replace(/^["']|["']$/g, "").replace(/^(?:Promise|Awaitable|Coroutine)<(.+)>$/, "$1");
   if (Object.hasOwn(TYPES, bare)) return TYPES[bare];
   const options = bare.split(/\s*\|\s*/);

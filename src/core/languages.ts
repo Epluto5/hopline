@@ -36,5 +36,6 @@ export function languageFor(path: string): LanguageId | null {
   const name = parts.pop()!;
   if (parts.some(isIgnoredDir)) return null;
   if (/\.min\.\w+$|\.d\.[cm]?ts$/.test(name)) return null;
-  return BY_EXTENSION[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] ?? null;
+  const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  return Object.hasOwn(BY_EXTENSION, extension) ? BY_EXTENSION[extension] : null;
 }

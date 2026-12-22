@@ -16,21 +16,26 @@ const NESTED = new Set([
   "function_definition", "class_definition", "lambda", "function_declaration", "generator_function_declaration",
   "class_declaration", "arrow_function", "function_expression", "generator_function", "method_definition", "class",
 ]);
-const COMMENT_MARKS = /^\s*(\/\*+|\*\/|\*(?!\*)|\/\/+|#+!?)\s?|\s*\*\/\s*$/gm;
+const COMMENT_MARKS = /^[^\S\n]*(\/\*+|\*\/|\*(?!\*)|\/\/+|#+!?)\s?|\*\/\s*$/gm;
+/** Only the start of a comment is read, so that a huge one can't hold up the page. */
+const MAX_COMMENT = 8000;
+const MAX_COMMENT_LINES = 200;
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const lines = (node: Node) => ({ line: node.startPosition.row + 1, endLine: node.endPosition.row + 1 });
 
+const isHeading = (line: string) => /^\W*[-=─━*#]{2}/.test(line) && /[-=─━*#]{3}$/.test(line.trimEnd()) && line.trim().length > 4;
+
 /** The first paragraph of a docstring or comment, without markup. */
 export function cleanDoc(raw: string): string | undefined {
-  const text = raw
+  const text = raw.slice(0, MAX_COMMENT)
     .replace(/:\w+(?::\w+)?:`~?([^`<]*?)(?:\s*<[^`]*>)?`/g, "$1")
-    .replace(/\{@link\s+([^}|]+)[^}]*\}/g, "$1")
+    .replace(/\{@link\s+([^\s}|][^}|]*)(?:\|[^}]*)?\}/g, "$1")
     .replace(/\]\([^)]*\)/g, "]").replace(/[`[\]]/g, "");
   const kept: string[] = [];
   for (const line of text.trim().split("\n")) {
     // `---- Tickets ----` is a heading for what follows, not a description.
-    if (!kept.length && /^\W*[-=─━*#]{2,}.*[-=─━*#]{3,}\s*$/.test(line)) continue;
+    if (!kept.length && isHeading(line)) continue;
     if (kept.length && !line.trim()) break;
     if (/^\s*(@\w+|:\w+[^:]*:|\.\. |>>>|-{3,}|={3,}|eslint|prettier|ts-|type:)/.test(line)) break;
     kept.push(line);
@@ -47,22 +52,22 @@ export function commentAbove(node: Node): string {
   }
   const found: string[] = [];
   let row = anchor.startPosition.row;
-  for (let c = anchor.previousNamedSibling; c?.type === "comment" && c.endPosition.row >= row - 1; c = c.previousNamedSibling) {
+  for (let c = anchor.previousNamedSibling; c?.type === "comment" && c.endPosition.row >= row - 1 && found.length < MAX_COMMENT_LINES; c = c.previousNamedSibling) {
     // A comment at the end of a line of code describes that line.
     const before = c.previousNamedSibling;
     if (before && before.type !== "comment" && before.endPosition.row === c.startPosition.row) break;
-    found.unshift(c.text);
+    found.push(c.text);
     row = c.startPosition.row;
     if (c.text.startsWith("/*")) break;
   }
-  return found.join("\n");
+  return found.reverse().join("\n").slice(0, MAX_COMMENT);
 }
 
 function docstring(body: Node | null): string | undefined {
   const first = body?.namedChildren.find((n) => n.type !== "comment");
   const string = first?.type === "expression_statement" ? first.namedChildren[0] : first;
   if (string?.type !== "string") return undefined;
-  return cleanDoc(string.text.replace(/^[a-zA-Z]*("""|'''|"|')|("""|'''|"|')$/g, ""));
+  return cleanDoc(string.text.trimEnd().replace(/^[a-zA-Z]*("""|'''|"|')|("""|'''|"|')$/g, ""));
 }
 
 export function docOf(node: Node, body: Node | null, language: Language): string | undefined {
@@ -76,7 +81,7 @@ export function fileDoc(root: Node, language: Language): string | undefined {
   // A comment that touches the next statement describes that statement.
   const next = root.namedChildren[1];
   if (first?.type !== "comment" || (next && next.startPosition.row <= first.endPosition.row + 1)) return undefined;
-  return cleanDoc(first.text.replace(COMMENT_MARKS, ""));
+  return cleanDoc(first.text.slice(0, MAX_COMMENT).replace(COMMENT_MARKS, ""));
 }
 
 function readParam(node: Node): Param | null {

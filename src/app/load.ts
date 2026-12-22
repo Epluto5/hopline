@@ -118,12 +118,15 @@ export interface ChangeRef {
   id: string;
 }
 
+/** GitHub has no owner or repository called `.` or `..`, and in an address those lead somewhere else. */
+const isRepo = (name: string) => !name.split("/").some((part) => /^\.+$/.test(part));
+
 /** Accepts the address of a pull request or a commit, `owner/repo#12`, or `owner/repo@1a2b3c4`. */
 export function parseChange(input: string): ChangeRef | null {
   const text = input.trim();
   const [, repo, page, id] = text.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|commit)\/(\w+)(?:[/?#.].*)?$/)
     ?? text.match(/^([\w.-]+\/[\w.-]+)([#@])(\w+)$/) ?? [];
-  if (!repo) return null;
+  if (!repo || !isRepo(repo)) return null;
   const kind = page === "pull" || page === "#" ? "pull" : "commit";
   return (kind === "pull" ? /^\d+$/ : /^[0-9a-f]{7,40}$/i).test(id) ? { repo, kind, id } : null;
 }
@@ -131,7 +134,8 @@ export function parseChange(input: string): ChangeRef | null {
 /** Accepts `owner/repo` or a github.com address. */
 export function parseRepo(input: string): string | null {
   const match = input.trim().match(/^(?:https?:\/\/)?(?:www\.)?(?:github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/);
-  return match ? `${match[1]}/${match[2]}` : null;
+  const repo = match ? `${match[1]}/${match[2]}` : null;
+  return repo && isRepo(repo) ? repo : null;
 }
 
 async function githubJson<T>(path: string, missing = "GitHub has no public repository with that name."): Promise<T> {
@@ -170,14 +174,15 @@ const MAX_PAGES = 10;
 /** Downloads a repository as it is after a pull request or a commit, along with what that changes. */
 export async function loadChange({ repo, kind, id }: ChangeRef, progress: Progress): Promise<Project> {
   progress(`Looking up ${kind === "pull" ? `pull request ${id}` : `commit ${id.slice(0, 7)}`} of ${repo}…`);
+  const url = `https://github.com/${repo}/${kind}/${id}`;
   const missing = `GitHub has no ${kind === "pull" ? "pull request" : "commit"} like that in a public repository.`;
   if (kind === "commit") {
-    const { sha, html_url: url, commit, files } = await githubJson<{ sha: string; html_url: string; commit: { message: string; author: { name: string } }; files: GithubFile[] }>(
+    const { sha, commit, files } = await githubJson<{ sha: string; commit: { message: string; author: { name: string } }; files: GithubFile[] }>(
       `${repo}/commits/${id}`, missing);
     const change = { title: commit.message.split("\n")[0], detail: `Commit ${sha.slice(0, 7)} by ${commit.author.name}`, url, patches: files.map(fromGithub) };
     return { ...await download(repo, sha, progress), change };
   }
-  const { title, html_url: url, user, head, changed_files: total } = await githubJson<{ title: string; html_url: string; user: { login: string } | null; head: { sha: string }; changed_files: number }>(
+  const { title, user, head, changed_files: total } = await githubJson<{ title: string; user: { login: string } | null; head: { sha: string }; changed_files: number }>(
     `${repo}/pulls/${id}`, missing);
   const pages = Math.min(MAX_PAGES, Math.ceil(total / 100));
   const files = (await Promise.all(Array.from({ length: pages }, (_, i) => githubJson<GithubFile[]>(`${repo}/pulls/${id}/files?per_page=100&page=${i + 1}`)))).flat();

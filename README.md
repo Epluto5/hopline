@@ -107,6 +107,10 @@ So "No callers found" is a hint, not proof that code is unused.
 
 The workflow in `.github/workflows/pages.yml` publishes every push to GitHub Pages. Turn it on once under **Settings > Pages > Source: GitHub Actions**.
 
+## Security
+
+Your code never leaves your browser, and the page may only talk to GitHub. [SECURITY.md](SECURITY.md) says how that is enforced, and how to report a problem.
+
 ## Code layout
 
 | Path | What it does |

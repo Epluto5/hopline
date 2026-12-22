@@ -200,9 +200,18 @@ function address(): string {
   return `${location.pathname}${source === "repo" ? `?repo=${name}${ref ? `&${ref.kind}=${ref.id}` : ""}` : ""}${hash ? `#${hash}` : ""}`;
 }
 
+/** Text from an address, which can be cut off or typed by hand. */
+function decode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return "";
+  }
+}
+
 function readAddress(): Spot {
   const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route|folder|files|changes)=)?(.*)$/) ?? [];
-  const [first = "", second = ""] = (rest ?? "").split("&").map(decodeURIComponent);
+  const [first = "", second = ""] = (rest ?? "").split("&").map(decode);
   if (kind === "folder") return { trail: [], mode: { t: "folder", path: first } };
   if (kind === "changes") return { trail: [], mode: { t: "changes" } };
   if (kind === "files") return { trail: [], mode: { t: "files" } };
