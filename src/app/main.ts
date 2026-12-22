@@ -9,14 +9,15 @@ import { Analyzer } from "../core/analyze";
 import type { LanguageId } from "../core/languages";
 import { byId, h, plural } from "./dom";
 import { example } from "./example";
+import { titleOf } from "./explain";
 import { findRoutes, planTour, type TourStop } from "./journeys";
 import { keepFolder, keptFolder } from "./keep";
 import { canPickFolder, fromFileInput, loadRepo, parseRepo, pickFolder, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
 import {
-  moveThrough, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
+  folderSteps, moveThrough, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
 } from "./panels";
-import { ProjectView, type Mode } from "./state";
+import { ProjectView, type Folder, type Mode } from "./state";
 import { LEVELS, WORDS, type Level } from "./words";
 import "./fonts.css";
 import "./style.css";
@@ -56,6 +57,7 @@ const MAX_TRAIL = 8;
 const search = byId<HTMLInputElement>("search");
 const results = byId("results");
 const depth = byId<HTMLFieldSetElement>("depth");
+const grouping = byId<HTMLFieldSetElement>("grouping");
 const tests = byId<HTMLInputElement>("tests");
 const status = byId("status");
 const repoInput = byId<HTMLInputElement>("repo");
@@ -80,12 +82,20 @@ let level: Level = savedLevel() ?? "beginner";
 
 const view = () => projects.get(current)?.view ?? null;
 const selected = () => trail[trail.length - 1] ?? null;
-const map = new CallMap(byId("canvas"), (id) => select(id));
+/** Folders on the map have a path that ends in a slash. */
+const map = new CallMap(byId("canvas"), (id) => (id.endsWith("/") ? show(null, { t: "folder", path: id }) : select(id)));
 
 function say(message: string, isError = false) {
   status.textContent = message;
   status.hidden = !message;
   status.classList.toggle("error", isError);
+}
+
+/** The folder to show when no function is chosen, or null to show files from all of them. */
+function folderOnMap(view: ProjectView): Folder | null {
+  if (mode.t === "files") return null;
+  if (mode.t === "folder") return view.folder(mode.path) ?? null;
+  return view.isLarge && view.tree().folders.length ? view.tree() : null;
 }
 
 const steps = () => Number(depth.querySelector<HTMLInputElement>("input:checked")!.value);
@@ -106,7 +116,9 @@ function draw() {
   };
   empty.hidden = true;
   depth.hidden = !id || !(mode.t === "stop" || mode.t === "tour");
-  byId("overview").ariaPressed = String(!id && mode.t === "stop");
+  const isOverview = !id && mode.t !== "route";
+  grouping.hidden = !isOverview || !view.tree().folders.length;
+  byId("overview").ariaPressed = String(isOverview);
   byId("route").ariaPressed = String(mode.t === "route");
   byId("tour").ariaPressed = String(mode.t === "tour");
   byId("tour").hidden = !project.tour.length;
@@ -121,7 +133,7 @@ function draw() {
     const onlyBack = !!id && !!to && id !== to && !routes.length && findRoutes(to, id, view, 1).length > 0;
     renderRoute(details, view, { from: id, to, routes, pick: routes[pick] ? pick : 0, onlyBack }, level, select, show);
   } else if (id && mode.t === "impact") {
-    const { shown, total } = map.showFiles(view, id);
+    const { shown, total } = map.showFiles(view, { changed: [id] });
     legend.push(words.legendImpact);
     if (shown < total) legend.push(`Showing ${shown} of ${total} files.`);
     renderImpact(details, view, id, level, select);
@@ -130,9 +142,12 @@ function draw() {
     renderDetails(details, view, id, level, select, show);
     if (mode.t === "tour") renderTour(details, view, project.tour, mode.at, level, show, () => select(id));
   } else {
-    const { shown, total } = map.showFiles(view);
-    renderSummary(details, view, name, level, select, show, project.tour.length > 1);
-    if (shown) legend.push(words.legendFiles);
+    const folder = folderOnMap(view);
+    const isTop = !folder || folder === view.tree();
+    const { shown, total } = map.showFiles(view, folder ? { folder, unit: level === "beginner" ? "piece" : "function" } : {});
+    renderSummary(details, view, name, isTop ? null : folder, level, select, show, isTop && project.tour.length > 1);
+    grouping.querySelector<HTMLInputElement>(`[value=${folder ? "folders" : "files"}]`)!.checked = true;
+    if (shown) legend.push(folder ? words.legendFolders : words.legendFiles);
     if (shown && shown < total) legend.push(`Showing the ${shown} most connected of ${total}.`);
     if (!shown) {
       empty.replaceChildren(...(total ? ["No file here uses another. Pick one from the list."]
@@ -144,8 +159,13 @@ function draw() {
   }
   byId("story").className = `story ${id && mode.t !== "route" ? view.lineOf(view.graph.defs.get(id)!.file) : "line-none"}${mode.t === "tour" ? " touring" : ""}`;
   byId("legend").textContent = legend.join(" ");
-  renderFiles(byId("list"), view, id, level, select);
-  renderTrail(byId("trail"), view, source === "example" ? `${name} (example project)` : name, trail, level, select);
+  const here = id ? view.graph.defs.get(id)!.file : mode.t === "folder" ? mode.path : null;
+  renderFiles(byId("list"), view, id, here, level, select);
+  renderTrail(byId("trail"), [
+    { label: source === "example" ? `${name} (example project)` : name, go: () => select(null) },
+    ...(mode.t === "folder" ? folderSteps(view, mode.path, show) : []),
+    ...trail.map((stop) => ({ label: titleOf(view.graph.defs.get(stop)!, level), go: () => select(stop) })),
+  ]);
 }
 
 function showResults(open: boolean) {
@@ -161,13 +181,16 @@ function address(): string {
   const { source, name } = projects.get(current)!;
   const id = selected() ? encodeURIComponent(selected()!) : "";
   const hash = mode.t === "tour" ? `tour=${mode.at + 1}` : mode.t === "impact" ? `impact=${id}`
-    : mode.t === "route" ? `route=${id}&${mode.to ? encodeURIComponent(mode.to) : ""}` : id;
+    : mode.t === "route" ? `route=${id}&${mode.to ? encodeURIComponent(mode.to) : ""}`
+    : mode.t === "folder" ? `folder=${encodeURIComponent(mode.path)}` : mode.t === "files" ? "files=all" : id;
   return `${location.pathname}${source === "repo" ? `?repo=${name}` : ""}${hash ? `#${hash}` : ""}`;
 }
 
 function readAddress(): Spot {
-  const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route)=)?(.*)$/) ?? [];
+  const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route|folder|files)=)?(.*)$/) ?? [];
   const [first = "", second = ""] = (rest ?? "").split("&").map(decodeURIComponent);
+  if (kind === "folder") return { trail: [], mode: { t: "folder", path: first } };
+  if (kind === "files") return { trail: [], mode: { t: "files" } };
   const trail = first && kind !== "tour" ? [first] : [];
   if (kind === "tour") return { trail, mode: { t: "tour", at: Math.max(0, Number(first) - 1 || 0) } };
   if (kind === "route") return { trail, mode: { t: "route", to: second || null, pick: 0 } };
@@ -180,6 +203,8 @@ function locate({ view, tour }: OpenProject, spot: Spot): Spot {
   const { mode } = spot;
   if (mode.t === "tour") return tour[mode.at] ? { trail: [tour[mode.at].id], mode } : { trail, mode: STOP };
   if (mode.t === "route") return { trail, mode: { ...mode, to: (mode.to && findId(view, mode.to)) ?? null } };
+  if (mode.t === "files") return { trail: [], mode };
+  if (mode.t === "folder") return { trail: [], mode: view.folder(mode.path) ? mode : STOP };
   return { trail, mode: trail.length ? mode : STOP };
 }
 
@@ -327,6 +352,7 @@ byId("overview").onclick = () => select(null);
 byId("tour").onclick = () => show(null, { t: "tour", at: 0 });
 byId("route").onclick = () => show(selected(), { t: "route", to: null, pick: 0 });
 depth.onchange = draw;
+grouping.onchange = () => show(null, grouping.querySelector<HTMLInputElement>(":checked")!.value === "files" ? { t: "files" } : { t: "folder", path: "" });
 byId("zoom-in").onclick = () => map.zoomBy(1.35);
 byId("zoom-out").onclick = () => map.zoomBy(1 / 1.35);
 byId("zoom-fit").onclick = () => map.fit();

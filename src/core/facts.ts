@@ -256,22 +256,39 @@ export function readFunction(node: Node, fn: Node, language: Language): Facts {
     if (name?.type === "identifier" && value) assigned.set(name.text, [...(assigned.get(name.text) ?? []), value]);
   };
   const count = (n: Node) => {
-    if (NESTED.has(n.type)) return;
-    if (LOOPS.has(n.type)) facts.loops++;
-    if (BRANCHES.has(n.type)) facts.branches++;
-    const operator = n.childForFieldName("operator")?.text;
-    if (LOOPS.has(n.type) || BRANCHES.has(n.type) || n.type === "except_clause" || n.type === "catch_clause"
-      || n.type === "boolean_operator" || (n.type === "binary_expression" && /^(&&|\|\||\?\?)$/.test(operator ?? ""))) facts.complexity++;
-    if (n.type === "yield" || n.type === "yield_expression") facts.isGenerator = true;
-    if (n.type === "return_statement" && n.namedChildCount) {
-      facts.returnsValue = true;
-      returned.push(n.namedChildren[0]);
-    }
-    if (n.type === "variable_declarator") assign(n.childForFieldName("name"), n.childForFieldName("value"));
-    if (/^(assignment|augmented_assignment|assignment_expression)$/.test(n.type)) assign(n.childForFieldName("left"), n.childForFieldName("right"));
-    if (n.type === "raise_statement" || n.type === "throw_statement") {
-      const name = n.namedChildren[0]?.text.match(/^(?:new\s+)?([A-Za-z_][\w.]*)/)?.[1];
-      if (name && /^[A-Z]|\.[A-Z]/.test(name) && !facts.raises.includes(name)) facts.raises.push(name);
+    // Asking a node for its type takes a while, and this runs for every node there is.
+    const { type } = n;
+    if (NESTED.has(type)) return;
+    const isLoop = LOOPS.has(type);
+    const isBranch = BRANCHES.has(type);
+    if (isLoop) facts.loops++;
+    if (isBranch) facts.branches++;
+    if (isLoop || isBranch || type === "except_clause" || type === "catch_clause" || type === "boolean_operator"
+      || (type === "binary_expression" && /^(&&|\|\||\?\?)$/.test(n.childForFieldName("operator")?.text ?? ""))) facts.complexity++;
+    switch (type) {
+      case "identifier": case "string": case "comment":
+        return;
+      case "yield": case "yield_expression":
+        facts.isGenerator = true;
+        break;
+      case "return_statement": {
+        const value = n.namedChildren[0];
+        if (value) {
+          facts.returnsValue = true;
+          returned.push(value);
+        }
+        break;
+      }
+      case "raise_statement": case "throw_statement": {
+        const name = n.namedChildren[0]?.text.match(/^(?:new\s+)?([A-Za-z_][\w.]*)/)?.[1];
+        if (name && /^[A-Z]|\.[A-Z]/.test(name) && !facts.raises.includes(name)) facts.raises.push(name);
+        break;
+      }
+      case "variable_declarator":
+        assign(n.childForFieldName("name"), n.childForFieldName("value"));
+        break;
+      case "assignment": case "augmented_assignment": case "assignment_expression":
+        assign(n.childForFieldName("left"), n.childForFieldName("right"));
     }
     for (const child of n.namedChildren) count(child);
   };

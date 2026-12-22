@@ -109,11 +109,16 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .switch input:checked { background: var(--hop); }
 .switch input:checked::before { translate: 14px; background: var(--pine); }
 .list { flex: 1; overflow: auto; padding: 0 8px 20px; scrollbar-color: #2c675c transparent; }
-.list section { margin-top: 10px; }
+.list .folder > summary { color: var(--muted); }
+.list .folder > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 1px 0 2px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.list .folder[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.list .folder > summary .name { font-weight: 600; }
+.list .folder > summary .count { margin-left: auto; font-size: 13px; }
+.inside { padding-left: 12px; }
 .list h3 { padding: 0 10px 3px; color: var(--muted); font: 500 13px/1.5 var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list summary { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 9px; cursor: pointer; list-style: none; }
 .list summary .name { font-weight: 500; }
-.list details[open] > summary .name { font-weight: 700; }
+.list .file[open] > summary .name { font-weight: 700; }
 .list summary::-webkit-details-marker { display: none; }
 .list summary:hover, .stop:hover { background: var(--hover); }
 
@@ -199,6 +204,10 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .station:hover rect, .station:focus-visible rect { stroke: var(--ink); stroke-width: 5; }
 .station:focus-visible rect { stroke: var(--focus-ring); }
 .station.more rect { fill: var(--ground); stroke-dasharray: 5 4; }
+.station .behind { opacity: 0.55; }
+.station.line-none .behind { opacity: 1; }
+.chevron { fill: none; stroke: #fff; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.line-none .chevron { stroke: var(--muted); }
 .station.focus rect { fill: light-dark(var(--pine), var(--hop)); stroke: var(--ground); stroke-width: 7; }
 .station.focus .title { fill: light-dark(#fff, var(--pine)); font: 700 23px var(--title); }
 .station.focus .subtitle { fill: light-dark(#fff, var(--pine)); opacity: 0.8; }
@@ -222,6 +231,7 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .segments input:hover + span { background: var(--hover); }
 .segments input:checked + span { background: var(--ink); color: var(--ground); }
 .segments input:focus-visible + span { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.wide span { width: auto; padding: 0 14px; }
 .zoom { display: flex; flex: none; border-radius: 12px; background: var(--panel); overflow: hidden; }
 .zoom button { width: 42px; height: 38px; padding: 0; display: grid; place-items: center; border: 0; background: none; }
 .zoom button:hover { background: var(--hover); }

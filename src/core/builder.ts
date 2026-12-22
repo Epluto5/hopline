@@ -77,7 +77,12 @@ export class FileBuilder {
   /** Notes when code reaches out of the program. */
   touch(node: Node, ctx: Context) {
     const touch = touchOf(node, this.language);
-    if (touch) (ctx.owner.touches ??= []).push(touch);
+    if (!touch) return;
+    // In `def run(open): open()`, it is whatever the caller passes.
+    if (!touch.via.includes(".")) {
+      for (let scope: Scope | null = ctx.scope; scope && scope.kind !== "module"; scope = scope.parent) if (scope.names.get(touch.via)?.t === "local") return;
+    }
+    (ctx.owner.touches ??= []).push(touch);
   }
 
   call(path: string[] | null, node: Node, ctx: Context, flow?: Flow) {

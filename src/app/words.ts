@@ -10,6 +10,7 @@ export const LEVELS: { id: Level; name: string; hint: string; sample: string }[]
 export interface Words {
   search: string;
   allFiles: string;
+  legendFolders: string;
   tests: string;
   depth: string;
   purpose: string;
@@ -49,6 +50,7 @@ export const WORDS: Record<Level, Words> = {
   beginner: {
     search: "Find a piece",
     allFiles: "Whole program",
+    legendFolders: "Boxes with an arrow are folders. Open one to see what is inside. Lines run from what asks for help to what gives it.",
     tests: "Checks",
     depth: "Steps away",
     purpose: "What it does",
@@ -84,6 +86,7 @@ export const WORDS: Record<Level, Words> = {
   intermediate: {
     search: "Find a function or file",
     allFiles: "All files",
+    legendFolders: "Stacked boxes are folders. Open one to look inside. Calls run downward, and only the strongest links are drawn.",
     tests: "Tests",
     depth: "Levels away",
     purpose: "What it does",
@@ -119,6 +122,7 @@ export const WORDS: Record<Level, Words> = {
   pro: {
     search: "Find a symbol or file",
     allFiles: "Module graph",
+    legendFolders: "Stacked boxes: folders. Click to descend. Strongest edges only, hover for the rest.",
     tests: "Tests",
     depth: "Depth",
     purpose: "Signature",

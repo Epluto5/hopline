@@ -1,13 +1,14 @@
 import type { Def, Edge } from "../core/model";
 import { affectedBy } from "./journeys";
-import type { ProjectView } from "./state";
+import { plural } from "./dom";
+import type { Folder, ProjectView } from "./state";
 
 export type Point = [x: number, y: number];
 
 export interface Box {
   id: string;
   file: string;
-  kind: "focus" | "near" | "far" | "file" | "more";
+  kind: "focus" | "near" | "far" | "file" | "folder" | "more";
   title: string;
   subtitle?: string;
   /** On the map of what a change affects: the changed file, the affected ones, and the rest. */
@@ -332,29 +333,34 @@ interface FilesOptions {
   limit: number;
   width: number;
   measure: Measure;
-  /** Light up what a change to this function could affect. */
-  changed?: string;
+  /** Light up what a change to these functions could affect. */
+  changed?: string[];
+  /** Show what is in this folder, instead of all files. */
+  folder?: Folder;
+  /** What to call the functions that a file holds. */
+  unit?: string;
 }
 
 /** What a change affects, by file: how many functions, and the links that it travels along. */
-function impactByFile(view: ProjectView, id: string) {
+function impactByFile(view: ProjectView, ids: string[]) {
   const { defs, edges } = view.graph;
-  const affected = affectedBy(id, view);
-  const source = defs.get(id)!.file;
-  const counts = new Map([[source, 0]]);
-  const reached = (n: string) => n === id || affected.has(n);
+  const affected = affectedBy(ids, view);
+  const sources = new Set(ids.map((id) => defs.get(id)!.file));
+  const counts = new Map([...sources].map((file) => [file, 0]));
+  const reached = (n: string) => ids.includes(n) || affected.has(n);
   for (const n of affected.keys()) {
     const def = defs.get(n)!;
     if (view.shows(def)) counts.set(def.file, (counts.get(def.file) ?? 0) + 1);
   }
   const links = new Set(edges.filter((e) => reached(e.from) && reached(e.to)).map((e) => `${defs.get(e.from)!.file}\n${defs.get(e.to)!.file}`));
-  return { source, counts, links };
+  return { sources, counts, links };
 }
 
 /** All files, with calls running from the top to the bottom. */
-export function overviewLayout(view: ProjectView, { limit, width, measure, changed }: FilesOptions): Layout & { total: number } {
+export function overviewLayout(view: ProjectView, { limit, width, measure, changed, folder, unit = "function" }: FilesOptions): Layout & { total: number } {
   const impact = changed ? impactByFile(view, changed) : null;
-  const { files, total, links: found } = view.fileLinks(limit, impact ? [...impact.counts.keys()] : []);
+  const { files, total, links: found } = folder ? view.folderLinks(folder, limit) : view.fileLinks(limit, impact ? [...impact.counts.keys()] : []);
+  const HEIGHT = folder ? 46 : 36;
   const calls = [...found.values()];
   const order = new Map(forwardOrder(files, calls).map((f, i) => [f, i]));
   // A call that closes a cycle runs upward. For placing files, only who is above whom matters.
@@ -371,11 +377,23 @@ export function overviewLayout(view: ProjectView, { limit, width, measure, chang
     if (below.length) layer.set(file, Math.max(layer.get(file)!, Math.min(...below)));
   }
 
+  // What has no links goes below the rest, where it isn't in the way.
+  const linked = new Set(pairs.flatMap((l) => [l.top, l.bottom]));
+  const deepest = Math.max(0, ...[...linked].map((f) => layer.get(f)!));
+  for (const file of files) if (!linked.has(file)) layer.set(file, deepest + 1);
+
   const boxes = new Map(files.map((file): [string, Box] => {
     const count = impact?.counts.get(file);
+    const inner = folder?.folders.find((f) => f.path === file);
+    if (folder) {
+      const title = shorten(inner ? file.slice(folder.path.length, -1) : file.slice(folder.path.length), 30);
+      const subtitle = inner ? plural(inner.size, "file") : plural(view.defsIn(file).length, unit);
+      const w = Math.max(measure(title, "title"), measure(subtitle, "subtitle")) + (inner ? 58 : 32);
+      return [file, { id: file, file, kind: inner ? "folder" : "file", title, subtitle, column: 0, x: 0, y: 0, w, h: HEIGHT }];
+    }
     const title = `${shorten(view.labelOf(file), 30)}${count ? ` · ${count}` : ""}`;
-    const light = !impact ? undefined : file === impact.source ? "source" : count ? "lit" : "dim";
-    return [file, { light, id: file, file, kind: "file", title, column: 0, x: 0, y: 0, w: measure(title, "title") + 32, h: 36 }];
+    const light = !impact ? undefined : impact.sources.has(file) ? "source" : count ? "lit" : "dim";
+    return [file, { light, id: file, file, kind: "file", title, column: 0, x: 0, y: 0, w: measure(title, "title") + 32, h: HEIGHT }];
   }));
   const layers: Box[][] = [];
   for (const [file, b] of boxes) (layers[layer.get(file)!] ??= []).push(b);
@@ -492,23 +510,23 @@ export function overviewLayout(view: ProjectView, { limit, width, measure, chang
       if (!heights.has(n)) heights.set(n, new Map());
       // Quiet lines show one file at a time, so they can share the space between the main ones.
       const track = isMain[i] ? tracks[main++] : (quiet++ % count) + 0.5;
-      heights.get(n)!.set(r, y + 18 + 20 + track * TRACK);
+      heights.get(n)!.set(r, y + HEIGHT / 2 + 20 + track * TRACK);
     });
-    y += 36 + 38 + count * TRACK;
+    y += HEIGHT + 38 + count * TRACK;
   });
 
   const links: Link[] = [];
   for (const [key, net] of nets) {
     for (const { box, call, up } of net.ends) {
       let x = leave(net);
-      const points: Point[] = [[x, net.top.y + 18]];
+      const points: Point[] = [[x, net.top.y + HEIGHT / 2]];
       for (let r = net.top.column; r < box.column; r++) {
         const height = heights.get(net)!.get(r)!;
         const next = r + 1 === box.column ? arrive(box, net) : net.slots.get(r + 1)!.x;
         if (Math.abs(next - x) > 0.5) points.push([x, height], [next, height]);
         x = next;
       }
-      points.push([x, box.y - 18]);
+      points.push([x, box.y - HEIGHT / 2]);
       links.push({
         id: `${call.from}\n${call.to}`, from: call.from, to: call.to, net: key, file: net.file, style: net.style, certain: true, lit: !!impact && strong.has(call),
         points: up ? points.reverse() : points,

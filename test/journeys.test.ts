@@ -23,7 +23,7 @@ test("counts steps to everything a change affects, and lights up its files", asy
   expect([...affectedBy(id("log"), view)].map(([n, step]) => `${view.graph.defs.get(n)!.name} ${step}`)).toEqual([
     "store 1", "left 2", "right 2", "test_store 2", "main 3",
   ]);
-  const { boxes } = overviewLayout(view, { limit: 20, width: 800, measure, changed: id("left") });
+  const { boxes } = overviewLayout(view, { limit: 20, width: 800, measure, changed: [id("left")]});
   expect(boxes.map((b) => `${b.title} ${b.light}`).sort()).toEqual(["b.py source", "c.py dim", "main.py · 1 lit"]);
 });
 

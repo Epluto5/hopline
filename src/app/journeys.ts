@@ -2,9 +2,9 @@ import type { Def, Edge } from "../core/model";
 import { isTestFile, programs } from "../core/resolve";
 import type { ProjectView } from "./state";
 
-/** Everything that runs `id`, directly or through other functions, with how many steps away it is. */
-export function affectedBy(id: string, view: ProjectView): Map<string, number> {
-  return spread(id, (n) => (view.graph.in.get(n) ?? []).map((e) => e.from));
+/** Everything that runs one of `ids`, directly or through other functions, with how many steps away it is. */
+export function affectedBy(ids: string | string[], view: ProjectView): Map<string, number> {
+  return spread(ids, (n) => (view.graph.in.get(n) ?? []).map((e) => e.from));
 }
 
 /** Everything that `id` runs, directly or through other functions. */
@@ -12,13 +12,14 @@ export function leadsTo(id: string, view: ProjectView): Map<string, number> {
   return spread(id, (n) => (view.graph.out.get(n) ?? []).map((e) => e.to));
 }
 
-function spread(id: string, next: (id: string) => string[]): Map<string, number> {
-  const steps = new Map([[id, 0]]);
+function spread(from: string | string[], next: (id: string) => string[]): Map<string, number> {
+  const starts = [from].flat();
+  const steps = new Map(starts.map((id) => [id, 0]));
   // A map can grow while it is read, and keeps its order.
   for (const [current, step] of steps) {
     for (const n of next(current)) if (!steps.has(n)) steps.set(n, step + 1);
   }
-  steps.delete(id);
+  for (const id of starts) steps.delete(id);
   return steps;
 }
 
@@ -133,17 +134,12 @@ export function planTour(view: ProjectView): TourStop[] {
     const size = Math.min(1, (def.endLine - def.startLine) / 10);
     return Math.log2(1 + used.length + filesOf(used)) * Math.log2(1 + spread(def.id, callees).size + size) * (def.doc ? 1.3 : 1);
   };
-  /** Functions inside other functions only make sense along with those. */
-  const isInner = (def: Def) => {
-    const outer = def.qualname.slice(0, -def.name.length - 1);
-    return !!outer && view.defsIn(def.file).some((d) => d.qualname === outer && d.kind !== "class");
-  };
   const ranked = [...defs]
     .filter((id) => id !== start && id !== second?.id && /function|method/.test(get(id).kind) && callers(id).length)
     // Following every function's calls takes long in a large project, so look closer at the most used ones only.
     .sort((a, b) => callers(b).length - callers(a).length || a.localeCompare(b))
     .slice(0, MAX_CANDIDATES)
-    .filter((id) => !isInner(get(id)))
+    .filter((id) => !view.isInner(get(id)))
     .map((id) => ({ id, weight: weigh(get(id)) * (reached.has(id) || second?.reached.has(id) ? 1.5 : 1) }))
     .sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))
     .map((r) => r.id);

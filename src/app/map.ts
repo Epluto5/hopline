@@ -1,7 +1,7 @@
 import type { Def, Edge } from "../core/model";
 import { titleOf } from "./explain";
 import { focusLayout, overviewLayout, roundedPath, routeLayout, type Box, type Layout, type Link, type Measure, type Point } from "./layout";
-import type { ProjectView } from "./state";
+import type { Folder, ProjectView } from "./state";
 import type { Level } from "./words";
 
 const MAX_OVERVIEW_FILES = 20;
@@ -48,7 +48,7 @@ interface Camera {
 type Scene =
   | { t: "focus"; id: string; depth: number; level: Level }
   /** Files, with what a change to one function affects lit up, if there is one. */
-  | { t: "files"; changed?: string }
+  | { t: "files"; changed?: string[]; folder?: Folder; unit?: string }
   | { t: "route"; route: Edge[]; level: Level };
 
 interface DrawnLink {
@@ -56,7 +56,7 @@ interface DrawnLink {
   group: SVGGElement;
 }
 
-const radii = { focus: 22, near: 13, far: 13, file: 11, more: 13 };
+const radii = { focus: 22, near: 13, far: 13, file: 11, folder: 13, more: 13 };
 
 const ease = (t: number) => 1 - (1 - t) ** 4;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -116,8 +116,8 @@ export class CallMap {
   }
 
   /** Returns how many files are drawn, out of how many. */
-  showFiles(view: ProjectView, changed?: string): { shown: number; total: number } {
-    const layout = this.show(view, { t: "files", changed });
+  showFiles(view: ProjectView, scene: { changed?: string[]; folder?: Folder; unit?: string } = {}): { shown: number; total: number } {
+    const layout = this.show(view, { t: "files", ...scene });
     return { shown: layout.boxes.length, total: layout.total! };
   }
 
@@ -140,7 +140,7 @@ export class CallMap {
   private arrange(view: ProjectView, scene: Scene): Layout & { total?: number } {
     const { narrow } = this;
     const width = narrow ? this.width - 60 : Math.max(620, this.width * 0.95);
-    if (scene.t === "files") return overviewLayout(view, { limit: MAX_OVERVIEW_FILES, measure, width, changed: scene.changed });
+    if (scene.t === "files") return overviewLayout(view, { limit: MAX_OVERVIEW_FILES, measure, width, changed: scene.changed, folder: scene.folder, unit: scene.unit });
     const title = (def: Def) => titleOf(def, scene.level);
     return scene.t === "route" ? routeLayout(view, scene.route, { width: width - 80, measure, narrow, title })
       : focusLayout(view, scene.id, { depth: scene.depth, expanded: this.expanded, measure, narrow, title });
@@ -196,6 +196,7 @@ export class CallMap {
   private drawBox(box: Box): SVGGElement {
     const { w, h } = box;
     const group = svg("g", { class: `station ${box.kind} ${box.light ?? ""} ${this.view!.lineOf(box.file)}`, tabindex: 0, role: "button" });
+    if (box.kind === "folder") group.append(svg("rect", { class: "behind", x: -w / 2 + 5, y: -h / 2 - 5, width: w - 10, height: h, rx: 11 }));
     group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: radii[box.kind] }));
     if (box.kind === "more") {
       group.append(text(box.title, { x: 0, y: 5, "text-anchor": "middle", class: "title" }));
@@ -207,6 +208,7 @@ export class CallMap {
       group.append(text(box.title, { x: left, y: box.subtitle ? (focus ? 1 : -2) : 5, class: "title", "text-anchor": anchor }));
       if (box.subtitle) group.append(text(box.subtitle, { x: left, y: focus ? 21 : 14.5, class: "subtitle", "text-anchor": anchor }));
       group.setAttribute("aria-label", box.subtitle ? `${box.title}, ${box.subtitle}` : box.title);
+      if (box.kind === "folder") group.append(svg("path", { class: "chevron", d: `M${w / 2 - 20},-5 l5,5 l-5,5` }));
       const title = svg("title");
       title.textContent = box.id.replace(/@\d+$/, "").replace("#", "\n");
       group.append(title);

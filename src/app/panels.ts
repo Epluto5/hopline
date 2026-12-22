@@ -4,11 +4,10 @@ import { basename, h, plural } from "./dom";
 import { explain, originNote, type Explanation, reachOf, titleOf, TOUCH_KINDS, touchName } from "./explain";
 import { highlight } from "./highlight";
 import { affectedBy, type TourStop } from "./journeys";
-import type { Mode, ProjectView } from "./state";
+import type { Folder, Mode, ProjectView } from "./state";
 import { WORDS, type Level } from "./words";
 
 const MAX_RESULTS = 100;
-const MAX_FILES = 1000;
 const MAX_SOURCE_LINES = 600;
 /** How many callers or callees to list before asking to see the rest. */
 const MAX_STOPS = 8;
@@ -42,35 +41,48 @@ export function renderResults(root: HTMLElement, view: ProjectView, query: strin
   if (results.length === MAX_RESULTS) root.append(note("Showing the first 100. Type more to narrow it down."));
 }
 
-export function renderFiles(root: HTMLElement, view: ProjectView, selected: string | null, level: Level, select: Select) {
+/** In a project with more files than this, folders start closed. */
+const MANY_FILES = 40;
+
+/** The folder's name next to the folder that it is in. */
+const folderName = (folder: Folder, outer: Folder) => folder.path.slice(outer.path.length, -1);
+
+/** `here` is the file or folder that is on the map. */
+export function renderFiles(root: HTMLElement, view: ProjectView, selected: string | null, here: string | null, level: Level, select: Select) {
   const openFile = selected ? view.graph.defs.get(selected)?.file : null;
-  const files = view.files();
-  const folders = new Map<string, string[]>();
-  for (const file of files.slice(0, MAX_FILES)) {
-    const folder = file.slice(0, -basename(file).length - 1);
-    folders.set(folder, [...(folders.get(folder) ?? []), file]);
-  }
   const item = (def: Def, label: string, detail: string) =>
     h("button", {
       className: "stop", type: "button", title: `${def.qualname}\nline ${def.startLine}`,
       ariaCurrent: def.id === selected ? "true" : null, onclick: () => select(def.id),
     }, h("span", { className: "name" }, label), detail && h("span", { className: "where" }, detail));
 
-  root.replaceChildren(...[...folders].map(([folder, inside]) =>
-    h("section", {}, h("h3", { title: folder }, folder || "Top folder"), ...inside.map((file) => {
-      const group = h("details", { open: file === openFile, className: view.lineOf(file) },
-        h("summary", { title: file }, dot(view, file), h("span", { className: "name" }, basename(file))));
-      const fill = () => {
-        if (group.childElementCount > 1) return;
-        group.append(h("div", { className: "stops" },
-          item(view.graph.defs.get(file)!, WORDS[level].topLevel, ""),
-          ...view.defsIn(file).map((d) => item(d, level === "beginner" ? titleOf(d, level) : d.name, container(d)))));
-      };
-      if (group.open) fill();
-      group.addEventListener("toggle", fill);
-      return group;
-    }))));
-  if (files.length > MAX_FILES) root.append(note(`Showing ${MAX_FILES} of ${files.length} files. Search to find the rest.`));
+  /** A part that opens. Large projects have thousands of these, so each is filled when it first opens. */
+  const fold = (className: string, open: boolean, summary: HTMLElement, fill: () => HTMLElement, remember?: string) => {
+    const group = h("details", { open, className }, summary);
+    const update = () => {
+      if (group.open && group.childElementCount === 1) group.append(fill());
+    };
+    update();
+    // Only what the person opens or closes counts, and not what opens along with the map.
+    if (remember) summary.addEventListener("click", () => view.folds.set(remember, !group.open));
+    group.addEventListener("toggle", update);
+    return group;
+  };
+  const showFile = (file: string) =>
+    fold(`file ${view.lineOf(file)}`, file === openFile, h("summary", { title: file }, dot(view, file), h("span", { className: "name" }, basename(file))), () =>
+      h("div", { className: "stops" },
+        item(view.graph.defs.get(file)!, WORDS[level].topLevel, ""),
+        ...view.defsIn(file).map((d) => item(d, level === "beginner" ? titleOf(d, level) : d.name, container(d)))));
+  const tree = view.tree();
+  const inside = (folder: Folder): HTMLElement[] => [
+    ...folder.folders.map((f) => {
+      const open = (here?.startsWith(f.path) || view.folds.get(f.path)) ?? tree.size <= MANY_FILES;
+      return fold("folder", open, h("summary", { title: f.path }, h("span", { className: "name" }, folderName(f, folder)), h("span", { className: "count" }, String(f.size))),
+        () => h("div", { className: "inside" }, ...inside(f)), f.path);
+    }),
+    ...folder.files.map(showFile),
+  ];
+  root.replaceChildren(...(tree.path ? [h("h3", {}, tree.path.slice(0, -1))] : []), ...inside(tree));
 }
 
 /** One stop on a strip map. `where` says what is useful to know about its place. */
@@ -208,17 +220,31 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   root.scrollTop = 0;
 }
 
-export function renderSummary(root: HTMLElement, view: ProjectView, name: string, level: Level, select: Select, show: Show, hasTour: boolean) {
-  const functions = [...view.graph.defs.values()].filter((d) => d.kind !== "module" && view.shows(d));
+/** Tells about the whole project, or about one folder in it. */
+export function renderSummary(root: HTMLElement, view: ProjectView, name: string, folder: Folder | null, level: Level, select: Select, show: Show, hasTour: boolean) {
+  const isHere = (d: Def) => d.kind !== "module" && view.shows(d) && (!folder || d.file.startsWith(folder.path));
+  const functions = [...view.graph.defs.values()].filter(isHere);
   const ranked = functions
     .map((def) => ({ def, n: view.callers(def.id).length }))
     .filter((x) => x.n > 0)
     .sort((a, b) => b.n - a.n || a.def.id.localeCompare(b.def.id))
-    .slice(0, 12);
+    .slice(0, MAX_RESULTS)
+    .filter((x) => !view.isInner(x.def))
+    .slice(0, folder ? 8 : 12);
   const most = ranked[0]?.n ?? 1;
   const unit = level === "beginner" ? "piece" : "function";
+  const steps = folder ? view.foldersTo(folder.path) : [];
+  const outer = steps[steps.length - 2] ?? view.tree();
+  const around = folder && view.around(folder);
+  /** Files and folders outside this one, the most connected first. */
+  const places = (counts: Map<string, number>) => [...counts].sort((a, b) => b[1] - a[1]).map(([path, n]) => {
+    const isFolder = path.endsWith("/");
+    return h("button", { type: "button", className: `stop ${view.lineOf(path)}`, title: path, onclick: () => (isFolder ? show(null, { t: "folder", path }) : select(path)) },
+      h("span", { className: "name" }, isFolder ? path.slice(view.tree().path.length, -1) : view.labelOf(path)),
+      h("span", { className: "where" }, level === "beginner" ? plural(n, "time") : plural(n, "call")));
+  });
   root.replaceChildren(
-    header(name, [`${plural(view.files().length, "file")}, ${plural(functions.length, unit)}`]),
+    header(folder ? folderName(folder, outer) : name, [`${plural(folder?.size ?? view.files().length, "file")}, ${plural(functions.length, unit)}`]),
     ...(hasTour ? [h("section", { className: "invite" }, h("p", {}, WORDS[level].tourIntro),
       h("button", { type: "button", className: "primary", onclick: () => show(null, { t: "tour", at: 0 }) }, "Take the tour"))] : []),
     h("section", { className: "busiest" }, h("h3", {}, WORDS[level].busiest),
@@ -230,9 +256,13 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
           h("span", { className: "where" }, level === "beginner" ? `used by ${n}` : plural(n, "caller")), h("span", { className: "track" }, bar));
       }),
       !ranked.length && note("No calls between functions were found.")),
-    outside(view, level, select),
+    ...(around ? [
+      strip(WORDS[level].callers, places(around.usedBy), !around.usedBy.size && note("Nothing outside this folder, as far as we can see.")),
+      strip(WORDS[level].callees, places(around.uses), !around.uses.size && note("Nothing outside this folder, as far as we can see.")),
+    ] : []),
+    outside(view, isHere, level, select),
   );
-  const broken = view.graph.filesWithErrors;
+  const broken = folder ? [] : view.graph.filesWithErrors;
   if (broken.length) {
     root.append(h("details", { className: "missed" }, h("summary", {}, `Partly read ${plural(broken.length, "file")}`),
       note("These use syntax the parser didn’t fully understand, so some links may be missing."),
@@ -242,10 +272,10 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
 }
 
 /** Where the program meets the outside world: the internet, files, a database and so on. */
-function outside(view: ProjectView, level: Level, select: Select) {
+function outside(view: ProjectView, isHere: (def: Def) => boolean, level: Level, select: Select) {
   const byKind = new Map(TOUCH_KINDS.map((kind): [TouchKind, Map<Def, Set<string>>] => [kind, new Map()]));
   for (const def of view.graph.defs.values()) {
-    if (!view.shows(def)) continue;
+    if (!isHere(def)) continue;
     for (const { kind, via } of def.touches ?? []) {
       const places = byKind.get(kind)!;
       places.set(def, (places.get(def) ?? new Set()).add(via));
@@ -400,10 +430,16 @@ export function renderTour(root: HTMLElement, view: ProjectView, tour: TourStop[
       !last && h("button", { type: "button", onclick: leave }, "Leave the tour"))));
 }
 
-/** The way back: the whole project, then every stop on the way here. */
-export function renderTrail(root: HTMLElement, view: ProjectView, name: string, trail: string[], level: Level, select: Select) {
-  const steps: [string | null, string][] = [[null, name], ...trail.map((id): [string, string] => [id, titleOf(view.graph.defs.get(id)!, level)])];
-  root.replaceChildren(...steps.map(([id, label], i) =>
-    h("button", { type: "button", ariaCurrent: i === steps.length - 1 ? "page" : null, title: label, onclick: () => select(id) }, label)));
+/** The way back: the whole project, then every folder or stop on the way here. */
+export function renderTrail(root: HTMLElement, steps: { label: string; go: () => void }[]) {
+  root.replaceChildren(...steps.map(({ label, go }, i) =>
+    h("button", { type: "button", ariaCurrent: i === steps.length - 1 ? "page" : null, title: label, onclick: go }, label)));
   root.scrollLeft = root.scrollWidth;
+}
+
+/** The names of the folders that lead to `path`, each without the ones before it. */
+export function folderSteps(view: ProjectView, path: string, show: Show) {
+  return view.foldersTo(path).map((folder, i, all) => ({
+    label: folderName(folder, all[i - 1] ?? view.tree()), go: () => show(null, { t: "folder", path: folder.path }),
+  }));
 }

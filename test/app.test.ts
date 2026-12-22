@@ -106,3 +106,32 @@ test("highlighting keeps the text intact across lines", () => {
   expect(lines[2][0].kind).toBe("string");
   expect(lines[0][0]).toEqual({ text: "def", kind: "keyword" });
 });
+
+test("sorts files into folders, and shows how the folders use each other", async () => {
+  const view = await project({
+    "src/app/main.py": "from src.core.db import load\nfrom src.app.page import draw\ndef run():\n    load()\n    draw()\n",
+    "src/app/page.py": "def draw(): pass\n",
+    "src/core/db.py": "from src.core.io.disk import read\ndef load(): read()\n",
+    "src/core/io/disk.py": "def read(): pass\n",
+    "src/setup.py": "x = 1\n",
+  });
+  const tree = view.tree();
+  expect(tree.path).toBe("src/");
+  expect(tree.folders.map((f) => [f.path, f.size])).toEqual([["src/app/", 2], ["src/core/", 2]]);
+  expect(view.foldersTo("src/core/io/disk.py").map((f) => f.path)).toEqual(["src/core/", "src/core/io/"]);
+  expect(view.folder("src/nowhere/")).toBeUndefined();
+
+  const { boxes, links } = overviewLayout(view, { limit: 20, width: 800, measure, folder: tree });
+  expect(boxes.map((b) => `${b.kind} ${b.title}, ${b.subtitle}`).sort()).toEqual(["file setup.py, 0 functions", "folder app, 2 files", "folder core, 2 files"]);
+  expect(links.map((l) => `${l.from} ${l.to}`)).toEqual(["src/app/ src/core/"]);
+  expect(overlaps(boxes)).toBe(false);
+
+  const { uses, usedBy } = view.around(view.folder("src/core/")!);
+  expect([[...uses], [...usedBy]]).toEqual([[], [["src/app/", 1]]]);
+});
+
+test("finds the closest matches when nothing has every word", async () => {
+  const view = await project({ "a.py": "def send_mail(): pass\ndef collect_messages(): pass\n" });
+  expect(view.search("send letter", 9).map((d) => d.name)).toEqual(["send_mail"]);
+  expect(view.search("banana split", 9)).toEqual([]);
+});
