@@ -12,6 +12,51 @@ export interface Def {
   startLine: number;
   endLine: number;
   cls?: ClassInfo;
+  /** For functions and methods. */
+  facts?: Facts;
+  /** The author's own description, from a docstring or comment. */
+  doc?: string;
+}
+
+export interface Param {
+  name: string;
+  type?: string;
+  /** The default value, as written. */
+  fallback?: string;
+  optional: boolean;
+  /** Collects any number of extra values: `*args`, `**options`, `...rest`. */
+  rest: boolean;
+}
+
+/** One statement of a function, in the terms that explanations need. */
+export interface Step {
+  kind: "check" | "choose" | "repeat" | "attempt" | "borrow" | "return" | "fail" | "yield" | "define" | "set" | "do";
+  line: number;
+  endLine: number;
+  /** The names involved, such as what a loop goes through or which variables are set. */
+  subject?: string[];
+  /** For checks: the function can end here. */
+  ends?: "return" | "error";
+  whileLoop?: boolean;
+  /** A `return` without a value. */
+  empty?: boolean;
+}
+
+export interface Facts {
+  doc?: string;
+  params: Param[];
+  /** Parameters and return type as written, on one line. */
+  signature: string;
+  returns?: string;
+  returnsValue: boolean;
+  isAsync: boolean;
+  isGenerator: boolean;
+  branches: number;
+  loops: number;
+  /** Cyclomatic complexity: the number of independent paths. */
+  complexity: number;
+  raises: string[];
+  steps: Step[];
 }
 
 export interface ClassInfo {

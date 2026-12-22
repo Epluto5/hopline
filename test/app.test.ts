@@ -1,12 +1,22 @@
 import { expect, test } from "vitest";
 import { highlight } from "../src/app/highlight";
-import { focusLayout, forwardOrder, overviewLayout, uniqueLabels } from "../src/app/layout";
-import { ProjectView } from "../src/app/state";
+import { assignTracks, focusLayout, forwardOrder, overviewLayout, settleRow, type Layout } from "../src/app/layout";
+import { ProjectView, uniqueLabels } from "../src/app/state";
+import type { Def } from "../src/core/model";
 import { graphOf } from "./helpers";
 
 const measure = (text: string) => text.length * 8;
 const overlaps = (boxes: { x: number; y: number; w: number; h: number }[]) =>
   boxes.some((a, i) => boxes.slice(i + 1).some((b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 && Math.abs(a.y - b.y) < (a.h + b.h) / 2));
+
+const options = { depth: 1, expanded: new Set<number>(), title: (def: Def) => def.name, measure, narrow: false };
+
+/** Whether any main line runs through a station that it doesn't belong to. */
+const crossesStation = ({ boxes, links }: Layout) => links.some((l) => l.style === "main" && l.points.slice(1).some(([x2, y2], i) => {
+  const [x1, y1] = l.points[i];
+  return boxes.some((b) => b.id !== l.from && b.id !== l.to
+    && Math.max(x1, x2) > b.x - b.w / 2 && Math.min(x1, x2) < b.x + b.w / 2 && Math.max(y1, y2) > b.y - b.h / 2 && Math.min(y1, y2) < b.y + b.h / 2);
+}));
 
 async function project(files: Record<string, string>) {
   return new ProjectView(await graphOf(files), Object.entries(files).map(([path, text]) => ({ path, text })));
@@ -16,7 +26,7 @@ test("puts callers left, callees right, and nothing on top of anything else", as
   const view = await project({
     "a.py": "def one(): hub()\ndef two(): hub()\ndef hub():\n    x()\n    y()\n    hub()\ndef x(): one()\ndef y(): pass\n",
   });
-  const { boxes, links } = focusLayout(view, "a.py#hub@3", 2, new Set(), measure);
+  const { boxes, links } = focusLayout(view, "a.py#hub@3", { ...options, depth: 2 });
   const at = (name: string) => boxes.find((b) => b.title === name)!;
   expect(at("two").x).toBeLessThan(at("hub").x);
   expect(at("y").x).toBeGreaterThan(at("hub").x);
@@ -27,9 +37,9 @@ test("puts callers left, callees right, and nothing on top of anything else", as
 test("folds long columns until they are expanded", async () => {
   const callers = Array.from({ length: 30 }, (_, i) => `def f${i}(): hub()\n`).join("");
   const view = await project({ "a.py": `${callers}def hub(): pass\n` });
-  const folded = focusLayout(view, "a.py#hub@31", 1, new Set(), measure);
+  const folded = focusLayout(view, "a.py#hub@31", options);
   expect(folded.boxes.map((b) => b.title)).toContain("20 more");
-  expect(focusLayout(view, "a.py#hub@31", 1, new Set([-1]), measure).boxes).toHaveLength(31);
+  expect(focusLayout(view, "a.py#hub@31", { ...options, expanded: new Set([-1]) }).boxes).toHaveLength(31);
 });
 
 test("lays out files in cycles without overlap", async () => {
@@ -40,10 +50,11 @@ test("lays out files in cycles without overlap", async () => {
     "main.py": "from a import a\na()\n",
     "alone.py": "def z(): pass\n",
   });
-  const layout = overviewLayout(view, 60, 800, measure);
+  const layout = overviewLayout(view, { limit: 60, width: 800, measure });
   expect(layout.boxes).toHaveLength(4);
   expect(layout.total).toBe(5);
   expect(overlaps(layout.boxes)).toBe(false);
+  expect(crossesStation(layout)).toBe(false);
   expect(layout.boxes.find((b) => b.id === "main.py")!.y).toBe(Math.min(...layout.boxes.map((b) => b.y)));
 });
 
@@ -55,9 +66,31 @@ test("adds folders only to names that need them", () => {
   expect([...uniqueLabels(["x/app.py", "y/app.py", "x/db.py", "x/__init__.py"]).values()]).toEqual(["x/app.py", "y/app.py", "db.py", "x/__init__.py"]);
 });
 
-test("gives linked files different colors", async () => {
-  const view = await project({ "a.py": "from b import b\nb()\n", "b.py": "def b(): pass\n" });
-  expect(view.colorOf("a.py")).not.toBe(view.colorOf("b.py"));
+test("stacks callers above and callees below on a narrow screen", async () => {
+  const view = await project({ "a.py": "def one(): hub()\ndef hub(): x()\ndef x(): pass\n" });
+  const { boxes } = focusLayout(view, "a.py#hub@2", { ...options, narrow: true });
+  expect([...boxes].sort((a, b) => a.y - b.y).map((b) => b.title)).toEqual(["one", "hub", "x"]);
+  expect(overlaps(boxes)).toBe(false);
+});
+
+test("settles a row without overlap, and keeps parallel lines apart", () => {
+  expect(settleRow([0, 0, 100], [10, 10, 10], 10)).toEqual([-10, 10, 100]);
+  expect(assignTracks([[0, 100], [10, 20], [300, 400]])).toEqual([1, 0, 0]);
+});
+
+test("gives files on the map different colors, and the rest a neutral one", async () => {
+  const view = await project(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`f${i}.py`, `from f0 import a\na()\ndef a(): pass\n`])));
+  const files = view.files();
+  view.paint(files);
+  const lines = files.map((f) => view.lineOf(f));
+  expect(new Set(lines).size).toBe(10);
+  expect(lines[10]).toBe("line-none");
+});
+
+test("finds names without knowing how they are spelled", async () => {
+  const view = await project({ "a.py": 'def url_for(): pass\ndef build_url_forms():\n    """Makes a form."""\n' });
+  expect(view.search("url for", 5).map((d) => d.name)).toEqual(["url_for", "build_url_forms"]);
+  expect(view.search("makes a", 5).map((d) => d.name)).toEqual(["build_url_forms"]);
 });
 
 test("highlighting keeps the text intact across lines", () => {

@@ -55,7 +55,7 @@ function valueType(node: Node | null, scope: Scope): TypeRef | undefined {
 }
 
 export function parsePython(path: string, root: Node): ParsedFile {
-  const b = new FileBuilder(path, root);
+  const b = new FileBuilder(path, root, "python");
 
   function visitAll(nodes: Node[], ctx: Context) {
     for (const node of nodes) visit(node, ctx);
@@ -147,6 +147,8 @@ export function parsePython(path: string, root: Node): ParsedFile {
       case "decorated_definition": {
         const inner = field(node, "definition")!;
         const decorators = node.namedChildren.filter((n) => n.type === "decorator");
+        // `@overload` stubs only describe types; the real function follows them.
+        if (decorators.some((d) => /^@(\w+\.)?overload$/.test(d.text))) return;
         visitAll(decorators, ctx);
         if (inner.type === "class_definition") visitClass(inner, ctx);
         else visitFunction(inner, ctx, cls, decorators.some((d) => d.text === "@staticmethod"));
@@ -182,6 +184,11 @@ export function parsePython(path: string, root: Node): ParsedFile {
         if (cls && type && left.type === "identifier") cls.cls!.attrTypes.set(left.text, type);
         if (right) visit(right, ctx);
         return;
+      }
+      case "named_expression": {
+        const value = field(node, "value")!;
+        bindTarget(field(node, "name")!, valueType(value, ctx.scope), ctx);
+        return visit(value, ctx);
       }
       case "for_statement":
       case "for_in_clause":

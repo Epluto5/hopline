@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { docOf, fileDoc, readFunction } from "./facts";
 import type { Binding, Call, Def, DefKind, ParsedFile, Scope, TypeRef } from "./model";
 
 export interface Context {
@@ -19,7 +20,7 @@ export function newScope(kind: Scope["kind"], parent: Scope | null, thisClass?: 
 export class FileBuilder {
   readonly file: ParsedFile;
 
-  constructor(path: string, root: Node) {
+  constructor(path: string, root: Node, private readonly language: "python" | "javascript") {
     const module: Def = {
       id: path,
       name: path.slice(path.lastIndexOf("/") + 1),
@@ -28,6 +29,7 @@ export class FileBuilder {
       file: path,
       startLine: 1,
       endLine: root.endPosition.row + 1,
+      doc: fileDoc(root, language),
     };
     this.file = {
       path,
@@ -45,7 +47,8 @@ export class FileBuilder {
     return { scope: this.file.scope, owner: this.file.module, prefix: [] };
   }
 
-  define(name: string, kind: DefKind, node: Node, ctx: Context): Def {
+  /** `fn` is the function itself, when `node` is a wrapper such as `const name = ...`. */
+  define(name: string, kind: DefKind, node: Node, ctx: Context, fn: Node = node): Def {
     const qualname = [...ctx.prefix, name].join(".");
     const def: Def = {
       id: `${this.file.path}#${qualname}@${line(node)}`,
@@ -56,7 +59,13 @@ export class FileBuilder {
       startLine: line(node),
       endLine: node.endPosition.row + 1,
     };
-    if (kind === "class") def.cls = { members: new Map(), attrTypes: new Map(), bases: [] };
+    if (kind === "class") {
+      def.cls = { members: new Map(), attrTypes: new Map(), bases: [] };
+      def.doc = docOf(node, node.childForFieldName("body"), this.language);
+    } else {
+      def.facts = readFunction(node, fn, this.language);
+      def.doc = def.facts.doc;
+    }
     this.file.defs.push(def);
     return def;
   }

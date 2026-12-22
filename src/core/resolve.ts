@@ -107,7 +107,9 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
   function instanceOf(type: TypeRef, depth: number): Value {
     const value = lookup(type.path, type.scope, depth);
     if (value.t === "def") return value.def.cls ? { t: "instance", cls: value.def } : UNKNOWN;
-    return value.t === "external" ? EXTERNAL : UNKNOWN;
+    // `Session()` from a library makes a library object, but `current.get()` could return anything.
+    const isClass = /^[A-Z]/.test(type.path[type.path.length - 1]);
+    return value.t === "external" && isClass ? EXTERNAL : UNKNOWN;
   }
 
   function classMember(cls: Def, name: string, depth: number, skipOwn = false): Value {

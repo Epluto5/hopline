@@ -1,6 +1,6 @@
 {
   "name": "whocalls",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Explore how a codebase connects: who calls a function, and what it calls. Runs in your browser.",
   "scripts": {
     "test": "vitest run",

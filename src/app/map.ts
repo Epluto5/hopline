@@ -1,14 +1,20 @@
-import { focusLayout, overviewLayout, type Box, type Layout, type Link, type Measure, type Port } from "./layout";
+import type { Def } from "../core/model";
+import { titleOf } from "./explain";
+import { focusLayout, overviewLayout, roundedPath, type Box, type Layout, type Link, type Measure, type Point } from "./layout";
 import type { ProjectView } from "./state";
+import type { Level } from "./words";
 
-const MAX_OVERVIEW_FILES = 60;
+const MAX_OVERVIEW_FILES = 20;
+const NARROW = 620;
 const FONTS = {
   title: '600 14px "Hanken Grotesk Variable"',
   subtitle: '500 12px "Hanken Grotesk Variable"',
-  focus: '700 21px "Hanken Grotesk Variable"',
+  focus: '700 20px "Hanken Grotesk Variable"',
 };
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2;
+/** Below this, labels are too small to read, so the map stays larger than the screen instead. */
+const READABLE_ZOOM = 0.7;
 
 const context = document.createElement("canvas").getContext("2d")!;
 const measure: Measure = (text, size) => {
@@ -32,7 +38,6 @@ function text(content: string, attributes: Record<string, string | number>) {
   return element;
 }
 
-type Point = [number, number];
 interface Camera {
   x: number;
   y: number;
@@ -41,10 +46,6 @@ interface Camera {
 
 interface DrawnLink {
   link: Link;
-  line: SVGPathElement;
-  casing: SVGPathElement;
-  train: SVGPathElement;
-  arrow: SVGPathElement;
   group: SVGGElement;
 }
 
@@ -56,13 +57,14 @@ export class CallMap {
   private readonly stage = svg("g");
   private layout: Layout | null = null;
   private view: ProjectView | null = null;
-  private focus: { id: string; depth: number } | null = null;
+  private focus: { id: string; depth: number; level: Level } | null = null;
   private readonly expanded = new Set<number>();
   private places = new Map<string, Point>();
   private nodes = new Map<string, SVGGElement>();
   private links: DrawnLink[] = [];
   private camera: Camera = { x: 0, y: 0, zoom: 1 };
   private frame = 0;
+  private width = 0;
   /** True once the person has moved the map, so a resize shouldn't move it back. */
   private moved = false;
 
@@ -71,16 +73,27 @@ export class CallMap {
     container.append(this.root);
     this.listen();
     new ResizeObserver(() => {
-      if (this.layout && !this.moved) this.jump(this.fitted());
+      const wasNarrow = this.width < NARROW;
+      if (!this.layout || this.width === container.clientWidth) {
+        if (this.layout && !this.moved && !this.narrow) this.jump(this.fitted());
+        return;
+      }
+      if (wasNarrow !== this.narrow) this.redraw();
+      else if (!this.moved) this.jump(this.fitted());
+      this.width = container.clientWidth;
     }).observe(container);
   }
 
-  showFocus(view: ProjectView, id: string, depth: number) {
+  private get narrow() {
+    return this.container.clientWidth < NARROW;
+  }
+
+  showFocus(view: ProjectView, id: string, depth: number, level: Level) {
     if (this.view !== view) this.places.clear();
+    if (this.focus?.id !== id) this.expanded.clear();
     this.view = view;
-    this.focus = { id, depth };
-    this.expanded.clear();
-    this.draw(focusLayout(view, id, depth, this.expanded, measure));
+    this.focus = { id, depth, level };
+    this.redraw();
   }
 
   /** Returns how many files are drawn, out of how many. */
@@ -88,9 +101,22 @@ export class CallMap {
     if (this.view !== view) this.places.clear();
     this.view = view;
     this.focus = null;
-    const layout = overviewLayout(view, MAX_OVERVIEW_FILES, Math.max(700, this.container.clientWidth * 1.15), measure);
+    const layout = this.redraw();
+    return { shown: layout.boxes.length, total: layout.total! };
+  }
+
+  private redraw(): Layout & { total?: number } {
+    const view = this.view!;
+    this.width = this.container.clientWidth;
+    const { focus } = this;
+    const layout: Layout & { total?: number } = focus
+      ? focusLayout(view, focus.id, {
+        depth: focus.depth, expanded: this.expanded, measure, narrow: this.narrow, title: (def: Def) => titleOf(def, focus.level),
+      })
+      : overviewLayout(view, { limit: MAX_OVERVIEW_FILES, measure, width: this.narrow ? this.width - 60 : Math.max(620, this.width * 0.95) });
+    view.paint(layout.files);
     this.draw(layout);
-    return { shown: layout.boxes.length, total: layout.total };
+    return layout;
   }
 
   zoomBy(factor: number) {
@@ -111,46 +137,50 @@ export class CallMap {
     const origin = this.focus ? before.get(this.focus.id) : undefined;
     this.places = new Map(layout.boxes.map((b) => [b.id, before.get(b.id) ?? origin ?? [b.x, b.y]]));
 
-    this.links = layout.links.map((link) => this.drawLink(link));
+    // Quiet lines go underneath. Within a net, one casing under all lines keeps the branches joined.
+    const nets = new Map<string, Link[]>();
+    for (const link of [...layout.links].sort((a, b) => Number(a.style === "main") - Number(b.style === "main"))) {
+      nets.set(link.net, [...(nets.get(link.net) ?? []), link]);
+    }
+    this.links = [];
+    const lines = svg("g", { class: `lines ${this.focus ? "" : "files"}` });
+    for (const net of nets.values()) {
+      const drawn = net.map((link) => this.drawLink(link));
+      this.links.push(...drawn);
+      const casings = net.map((link) => svg("path", { class: `casing ${link.style}`, d: roundedPath(link.points, 14) }));
+      lines.append(svg("g", { class: `net ${this.view!.lineOf(net[0].file)}` }, ...(net[0].style === "main" ? casings : []), ...drawn.map((l) => l.group)));
+    }
     this.nodes = new Map(layout.boxes.map((box) => {
       const node = this.drawBox(box);
       if (before.size && !before.has(box.id)) node.classList.add("arriving");
       return [box.id, node];
     }));
+    if (before.size && layout.boxes.some((b) => !before.has(b.id))) lines.classList.add("arriving");
     this.stage.classList.remove("tracing");
-    this.stage.replaceChildren(
-      svg("g", { class: `lines ${layout.axis === "y" ? "overview" : ""}` }, ...this.links.map((l) => l.group)),
-      svg("g", {}, ...this.nodes.values()),
-    );
+    this.stage.replaceChildren(lines, svg("g", {}, ...this.nodes.values()));
+    // On a narrow screen the map is as tall as it needs to be, and the page scrolls.
+    this.container.parentElement!.style.height = this.narrow ? `${Math.ceil(this.bounds().height * this.fitted().zoom) + 48}px` : "";
     const camera = this.fitted();
     // The first drawing appears in place; later ones move from where things were.
     if (before.size) this.animate(camera, true);
-    else {
-      this.places = new Map(layout.boxes.map((b) => [b.id, [b.x, b.y]]));
-      this.place();
-      this.jump(camera);
-    }
+    else this.jump(camera);
   }
 
   private drawBox(box: Box): SVGGElement {
     const { w, h } = box;
-    const group = svg("g", { class: `station ${box.kind}`, tabindex: 0, role: "button" });
-    group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: box.kind === "focus" ? Math.min(h / 2, 36) : h / 2 }));
+    const group = svg("g", { class: `station ${box.kind} ${this.view!.lineOf(box.file)}`, tabindex: 0, role: "button" });
+    group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2 }));
     if (box.kind === "more") {
       group.append(text(box.title, { x: 0, y: 5, "text-anchor": "middle", class: "title" }));
       group.setAttribute("aria-label", `Show ${box.title}`);
     } else {
-      const style = this.view!.colorOf(box.file);
-      const r = box.kind === "focus" ? 17 : box.kind === "file" ? 10 : 13;
-      const inset = box.kind === "focus" ? 36 : box.kind === "file" ? 19 : 24;
-      const x = -w / 2 + inset;
-      const left = x + r + (box.kind === "file" ? 7 : 10);
-      group.append(svg("circle", { cx: x, cy: 0, r, class: `line-${style}` }));
-      group.append(text(this.view!.badge(box.file), { x, y: box.kind === "focus" ? 5 : 4, "text-anchor": "middle", class: `badge on-${style}` }));
-      if (box.subtitle) {
-        group.append(text(box.title, { x: left, y: box.kind === "focus" ? 1 : -2, class: "title" }));
-        group.append(text(box.subtitle, { x: left, y: box.kind === "focus" ? 20 : 14, class: "subtitle" }));
-      } else group.append(text(box.title, { x: left, y: 5, class: "title" }));
+      const focus = box.kind === "focus";
+      const dot = -w / 2 + (focus ? 0 : 18);
+      const left = focus ? 0 : dot + 13;
+      const anchor = focus ? "middle" : "start";
+      if (!focus) group.append(svg("circle", { cx: dot, cy: 0, r: 5.5 }));
+      group.append(text(box.title, { x: left, y: box.subtitle ? (focus ? 1 : -2) : 5, class: "title", "text-anchor": anchor }));
+      if (box.subtitle) group.append(text(box.subtitle, { x: left, y: focus ? 20 : 14, class: "subtitle", "text-anchor": anchor }));
       group.setAttribute("aria-label", box.subtitle ? `${box.title}, ${box.subtitle}` : box.title);
       const title = svg("title");
       title.textContent = box.id.replace(/@\d+$/, "").replace("#", "\n");
@@ -159,7 +189,7 @@ export class CallMap {
     const act = () => {
       if (box.kind !== "more") return this.onSelect(box.id);
       this.expanded.add(box.column);
-      this.draw(focusLayout(this.view!, this.focus!.id, this.focus!.depth, this.expanded, measure));
+      this.redraw();
     };
     group.addEventListener("click", act);
     group.addEventListener("keydown", (event) => {
@@ -167,7 +197,7 @@ export class CallMap {
       event.preventDefault();
       act();
     });
-    group.addEventListener("pointerenter", () => this.trace(box.id));
+    group.addEventListener("pointerenter", (event) => event.pointerType === "mouse" && this.trace(box.id));
     group.addEventListener("pointerleave", () => this.trace(null));
     group.addEventListener("focus", () => this.trace(box.id));
     group.addEventListener("blur", () => this.trace(null));
@@ -175,20 +205,16 @@ export class CallMap {
   }
 
   private drawLink(link: Link): DrawnLink {
-    const focus = this.focus?.id;
-    // A line takes the color of the file at its far end; in the overview, of the file that calls.
-    const end = link.from === focus ? link.to : link.from;
-    const file = this.layout!.boxes.find((b) => b.id === end)!.file;
-    const color = `line-${this.view!.colorOf(file)}`;
-    const casing = svg("path", { class: "casing", "stroke-width": link.width + 3 });
-    const line = svg("path", { class: `track ${color}${link.certain ? "" : " likely"}`, "stroke-width": link.width });
-    const train = svg("path", { class: "train", "stroke-width": Math.max(2, link.width * 0.45) });
-    const arrow = svg("path", { class: "arrow", d: "M-2.5,-3.2 L1.5,0 L-2.5,3.2" });
-    const title = svg("title");
-    title.textContent = link.title;
-    const group = svg("g", { class: "link" }, casing, line, train, arrow, title);
-    if (link.width < 5) arrow.setAttribute("visibility", "hidden");
-    return { link, line, casing, train, arrow, group };
+    const { points } = link;
+    const [end, before] = [points[points.length - 1], points[points.length - 2]];
+    const angle = (Math.atan2(end[1] - before[1], end[0] - before[0]) * 180) / Math.PI;
+    const size = link.style === "main" ? 1 : 0.75;
+    const d = roundedPath(points, link.style === "main" ? 14 : 8);
+    const group = svg("g", { class: `link ${link.style}${link.certain ? "" : " likely"}` },
+      svg("path", { class: "track", d }),
+      svg("path", { class: "train", d }),
+      svg("path", { class: "arrow", d: "M1,0 L-9,-5.5 L-9,5.5 Z", transform: `translate(${end}) rotate(${angle}) scale(${size})` }));
+    return { link, group };
   }
 
   /** Bring forward the lines of one station and fade the rest. */
@@ -200,54 +226,12 @@ export class CallMap {
       if (on) near.add(link.from).add(link.to);
     }
     // Everything already leads to the chosen function, so fading would only flicker.
-    const useful = !!id && near.size > 1 && id !== this.focus?.id;
-    this.stage.classList.toggle("tracing", useful);
+    this.stage.classList.toggle("tracing", !!id && near.size > 1 && id !== this.focus?.id);
     for (const [key, node] of this.nodes) node.classList.toggle("on", near.has(key));
   }
 
-  /** Move every station and line to its current place. */
   private place() {
-    for (const [id, node] of this.nodes) {
-      const [x, y] = this.places.get(id)!;
-      node.setAttribute("transform", `translate(${x},${y})`);
-    }
-    const boxes = new Map(this.layout!.boxes.map((b) => [b.id, b]));
-    const vertical = this.layout!.axis === "y";
-    for (const { link, line, casing, train, arrow } of this.links) {
-      const from = boxes.get(link.from)!;
-      const to = boxes.get(link.to)!;
-      const anchor = (box: Box, port: Port): Point => {
-        const [x, y] = this.places.get(box.id)!;
-        return vertical ? [x + port.offset, y + (port.side * box.h) / 2] : [x + (port.side * box.w) / 2, y + port.offset];
-      };
-      let points: [Point, Point, Point, Point];
-      if (from === to) {
-        // A function that calls itself loops over its own station.
-        const [x, y] = this.places.get(from.id)!;
-        const top = y - from.h / 2 + 2;
-        points = [[x + 46, top], [x + 46, top - 62], [x - 46, top - 62], [x - 46, top]];
-      } else {
-        const a = anchor(from, link.start);
-        const b = anchor(to, link.end);
-        const distance = vertical ? Math.abs(b[1] - a[1]) : Math.abs(b[0] - a[0]);
-        const sameSide = link.start.side === link.end.side;
-        const across = vertical ? Math.abs(b[0] - a[0]) : Math.abs(b[1] - a[1]);
-        const reach = sameSide ? Math.min(90, 30 + across * 0.18) : Math.max(28, distance * 0.55);
-        const out = (p: Point, port: Port): Point =>
-          vertical ? [p[0], p[1] + port.side * reach] : [p[0] + port.side * reach, p[1]];
-        points = [a, out(a, link.start), out(b, link.end), b];
-      }
-      const [a, c1, c2, b] = points;
-      const d = `M${a} C${c1} ${c2} ${b}`;
-      for (const path of [line, casing, train]) path.setAttribute("d", d);
-      // The arrow sits just before the far end, where the line has straightened out.
-      const t = from === to ? 0.5 : 0.92;
-      const u = 1 - t;
-      const at = (i: 0 | 1) => u ** 3 * a[i] + 3 * u * u * t * c1[i] + 3 * u * t * t * c2[i] + t ** 3 * b[i];
-      const slope = (i: 0 | 1) => u * u * (c1[i] - a[i]) + 2 * u * t * (c2[i] - c1[i]) + t * t * (b[i] - c2[i]);
-      const angle = (Math.atan2(slope(1), slope(0)) * 180) / Math.PI;
-      arrow.setAttribute("transform", `translate(${at(0)},${at(1)}) rotate(${angle})`);
-    }
+    for (const [id, node] of this.nodes) node.setAttribute("transform", `translate(${this.places.get(id)})`);
   }
 
   private look(camera: Camera) {
@@ -257,6 +241,9 @@ export class CallMap {
 
   private jump(camera: Camera) {
     cancelAnimationFrame(this.frame);
+    // A move that is cut short still has to end with every station in its place.
+    this.places = new Map(this.layout!.boxes.map((b) => [b.id, [b.x, b.y]]));
+    this.place();
     this.look(camera);
   }
 
@@ -282,29 +269,37 @@ export class CallMap {
     step(began);
   }
 
+  private bounds() {
+    const { boxes, links } = this.layout!;
+    const corners = links.flatMap((l) => l.points);
+    const left = Math.min(...boxes.map((b) => b.x - b.w / 2), ...corners.map((p) => p[0]));
+    const right = Math.max(...boxes.map((b) => b.x + b.w / 2), ...corners.map((p) => p[0]));
+    const top = Math.min(...boxes.map((b) => b.y - b.h / 2), ...corners.map((p) => p[1]));
+    const bottom = Math.max(...boxes.map((b) => b.y + b.h / 2), ...corners.map((p) => p[1]));
+    return { left, top, width: right - left, height: bottom - top };
+  }
+
   /** The camera that shows everything, or stays readable around the chosen function if that would be tiny. */
   private fitted(everything = false): Camera {
     const { clientWidth: width, clientHeight: height } = this.container;
-    const { boxes } = this.layout!;
-    if (!boxes.length) return { x: 0, y: 0, zoom: 1 };
-    const left = Math.min(...boxes.map((b) => b.x - b.w / 2));
-    const right = Math.max(...boxes.map((b) => b.x + b.w / 2));
-    const top = Math.min(...boxes.map((b) => b.y - b.h / 2));
-    const bottom = Math.max(...boxes.map((b) => b.y + b.h / 2));
-    // Keep clear of the controls along the bottom.
-    const [padX, padTop, padBottom] = [28, 36, 76];
-    const zoom = Math.min(1.15, (width - padX * 2) / (right - left), (height - padTop - padBottom) / (bottom - top));
-    if (!everything && zoom < 0.55) {
-      const cx = this.focus ? 0 : (left + right) / 2;
-      const cy = this.focus ? 0 : top + (height / 2 - padTop) / 0.62;
-      return { x: width / 2 - cx * 0.62, y: height / 2 - cy * 0.62, zoom: 0.62 };
+    if (!this.layout!.boxes.length) return { x: 0, y: 0, zoom: 1 };
+    const { left, top, width: w, height: h } = this.bounds();
+    if (this.narrow) {
+      const zoom = Math.min(1, (width - 32) / w);
+      return { x: (width - w * zoom) / 2 - left * zoom, y: 24 - top * zoom, zoom };
+    }
+    const pad = 32;
+    const zoom = Math.min(1.1, (width - pad * 2) / w, (height - pad * 2) / h);
+    if (!everything && zoom < READABLE_ZOOM) {
+      const z = READABLE_ZOOM;
+      // Center the whole, but keep the chosen function, at 0,0, well inside. Without one, start at the top.
+      const inside = (at: number, size: number) => (this.focus ? Math.min(size * 0.7, Math.max(size * 0.3, at)) : at);
+      const x = inside(width / 2 - (left + w / 2) * z, width);
+      const y = !this.focus && h * z > height - pad * 2 ? pad - top * z : inside(height / 2 - (top + h / 2) * z, height);
+      return { x, y, zoom: z };
     }
     const safe = Math.max(MIN_ZOOM, zoom);
-    return {
-      x: width / 2 - ((left + right) / 2) * safe,
-      y: padTop + (height - padTop - padBottom) / 2 - ((top + bottom) / 2) * safe,
-      zoom: safe,
-    };
+    return { x: width / 2 - (left + w / 2) * safe, y: height / 2 - (top + h / 2) * safe, zoom: safe };
   }
 
   private zoomed(factor: number, x: number, y: number): Camera {
@@ -321,6 +316,8 @@ export class CallMap {
       return [event.clientX - box.left, event.clientY - box.top];
     };
     this.root.addEventListener("wheel", (event) => {
+      // On a narrow screen the page scrolls past the map.
+      if (this.narrow) return;
       event.preventDefault();
       this.moved = true;
       // Pinching on a trackpad arrives as a wheel event with ctrlKey set.
@@ -328,6 +325,7 @@ export class CallMap {
       this.jump(this.zoomed(Math.exp(-event.deltaY * speed), ...at(event)));
     }, { passive: false });
     this.root.addEventListener("pointerdown", (event) => {
+      if (this.narrow) return;
       pointers.set(event.pointerId, at(event));
       travelled = 0;
     });

@@ -1,14 +1,28 @@
 # Whocalls
 
-See who calls a function, and what it calls, in Python, JavaScript and TypeScript projects.
+See what each part of a program does and what uses it, explained at your level. For Python, JavaScript and TypeScript projects.
 
-![Whocalls showing Flask's url_for, with its callers on the left and the function it calls on the right](docs/screenshot.png)
+![Whocalls showing Flask's url_for at the Beginner level, with the pieces that use it on the left and an explanation on the right](docs/screenshot.png)
 
 Your code is drawn like a transit map: every file is a colored line, and every function is a station. Open a folder or type a public GitHub repository, then travel from function to function. The callers are on the left, the functions it calls are on the right, and every traced call in the source is a link.
+
+## Three levels
+
+| Level | For | What you read |
+| --- | --- | --- |
+| **Beginner** | People who don't write code | Plain sentences: what it does, what happens in order, who uses it, and what a change could affect |
+| **Intermediate** | People who know the basics | Parameters, return values, errors, and the steps with the functions they call |
+| **Pro** | People who write code for a living | Signature, complexity, fan-in, fan-out, blast radius and unresolved calls |
+
+The explanations come from the code itself: its structure, its comments and its names. There is no AI behind them, so nothing is made up. When the only clue is a function's name, the text says so. Click a step to see its lines.
+
+## The whole project
 
 **All files** shows how the whole project connects, from the files that start the work at the top to the ones everything relies on at the bottom:
 
 ![Whocalls showing all of Flask's files as a transit map](docs/overview.png)
+
+Only the strongest links are drawn. Point at a file to see the rest.
 
 Your code stays on your computer: parsing happens in the browser, and there is no server. The only network requests are to GitHub, when you load a repository from there.
 
@@ -48,6 +62,8 @@ So "No callers found" is a hint, not proof that code is unused.
 | `src/core/python.ts`, `src/core/javascript.ts` | Collect definitions and calls from a syntax tree |
 | `src/core/modules.ts` | Turns an import into a project file |
 | `src/core/resolve.ts` | Links calls to definitions |
+| `src/core/facts.ts` | Reads what a function takes, returns and does, step by step |
+| `src/app/explain.ts`, `src/app/words.ts` | Put those facts into words for each level |
 | `src/app/layout.ts` | Decides where stations and lines go |
 | `src/app/map.ts` | Draws the map as SVG, with zooming and animation |
 | `src/app/` | The rest of the interface: loading, panels and styles |

@@ -88,6 +88,7 @@ async function githubJson<T>(path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** Downloads the code of a public GitHub repository, so it can be drawn on the map. */
 export async function loadRepo(repo: string, progress: Progress): Promise<Project> {
   progress(`Looking up ${repo}…`);
   const { default_branch: branch } = await githubJson<{ default_branch: string }>(repo);

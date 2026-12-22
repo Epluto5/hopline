@@ -1,50 +1,67 @@
 import type { CodeGraph, Def, Edge } from "../core/model";
 import { isTestFile } from "../core/resolve";
+import { basename } from "./dom";
 
-/** How many line colors the stylesheet defines. */
-const COLORS = 10;
+/** How many line colors the stylesheet defines. Files beyond that are drawn in a neutral gray. */
+const COLORS = 9;
 
-/** Gives linked files different colors, using each color about equally often. */
-function assignColors(graph: CodeGraph): Map<string, number> {
-  const neighbours = new Map(graph.files.map((f) => [f, new Set<string>()]));
-  for (const edge of graph.edges) {
-    const from = graph.defs.get(edge.from)!.file;
-    const to = graph.defs.get(edge.to)!.file;
-    if (from === to) continue;
-    neighbours.get(from)!.add(to);
-    neighbours.get(to)!.add(from);
+/** File names, with as many folders as it takes to tell them apart. */
+export function uniqueLabels(files: string[]): Map<string, string> {
+  const byName = new Map<string, string[]>();
+  for (const file of files) byName.set(basename(file), [...(byName.get(basename(file)) ?? []), file]);
+  const labels = new Map<string, string>();
+  for (const [name, group] of byName) {
+    for (const file of group) {
+      const parts = file.split("/");
+      // `index.ts` and `__init__.py` say nothing without their folder.
+      let take = /^(index|__init__)\./.test(name) ? 2 : 1;
+      const tail = (path: string) => path.split("/").slice(-take).join("/");
+      while (take < parts.length && group.some((f) => f !== file && tail(f) === tail(file))) take++;
+      labels.set(file, tail(file));
+    }
   }
-  const used = new Array<number>(COLORS).fill(0);
-  const colors = new Map<string, number>();
-  for (const [file, near] of [...neighbours].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))) {
-    const taken = new Set([...near].map((n) => colors.get(n)));
-    const all = used.map((_, i) => i);
-    const free = all.filter((c) => !taken.has(c));
-    const color = (free.length ? free : all).reduce((best, c) => (used[c] < used[best] ? c : best));
-    used[color]++;
-    colors.set(file, color);
-  }
-  return colors;
+  return labels;
 }
+
+/** Lets "urlfor" and "url for" find `url_for`. */
+const squash = (text: string) => text.toLowerCase().replace(/[\s_\-]+/g, "");
 
 /** The analyzed project, filtered by whether tests are shown. */
 export class ProjectView {
   includeTests = false;
   readonly texts: Map<string, string>;
-  private readonly colors: Map<string, number>;
+  private readonly labels: Map<string, string>;
+  /** Each file's favorite color, so that it changes as little as possible between views. */
+  private readonly favorites: Map<string, number>;
+  private painted = new Map<string, number>();
 
   constructor(readonly graph: CodeGraph, files: { path: string; text: string }[]) {
-    this.colors = assignColors(graph);
     this.texts = new Map(files.map((f) => [f.path, f.text]));
+    this.labels = uniqueLabels(graph.files);
+    this.favorites = new Map(this.fileLinks(Infinity).files.map((f, i) => [f, i % COLORS]));
   }
 
-  colorOf(file: string): number {
-    return this.colors.get(file) ?? 0;
+  /** Hand out the line colors to the files on the map, most important first. No two share one. */
+  paint(files: string[]) {
+    const free = new Set(Array.from({ length: COLORS }, (_, i) => i));
+    this.painted = new Map();
+    for (const file of files) {
+      if (!free.size) return;
+      const favorite = this.favorites.get(file);
+      const color = favorite !== undefined && free.has(favorite) ? favorite : [...free][0];
+      free.delete(color);
+      this.painted.set(file, color);
+    }
   }
 
-  /** The letters on a file's colored bullet. */
-  badge(file: string): string {
-    return file.slice(file.lastIndexOf(".") + 1).replace(/^[mc](?=[jt]s)/, "");
+  /** The class that sets a file's line color. */
+  lineOf(file: string): string {
+    return `line-${this.painted.get(file) ?? "none"}`;
+  }
+
+  /** The shortest name that tells this file apart from the others. */
+  labelOf(file: string): string {
+    return this.labels.get(file) ?? file;
   }
 
   shows(def: Def): boolean {
@@ -73,13 +90,14 @@ export class ProjectView {
   }
 
   search(query: string, limit: number): Def[] {
-    const q = query.toLowerCase();
+    const q = squash(query);
+    if (!q) return [];
     const scored: [number, Def][] = [];
     for (const def of this.graph.defs.values()) {
       if (!this.shows(def)) continue;
-      const name = def.name.toLowerCase();
-      const score = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2
-        : `${def.file} ${def.qualname}`.toLowerCase().includes(q) ? 3 : -1;
+      const name = squash(def.name);
+      const score = squash(def.qualname) === q ? 0 : name === q ? 1 : name.startsWith(q) ? 2 : name.includes(q) ? 3
+        : squash(`${def.file}${def.qualname}`).includes(q) ? 4 : def.doc && squash(def.doc).includes(q) ? 5 : -1;
       if (score >= 0) scored.push([score, def]);
     }
     scored.sort((a, b) => a[0] - b[0] || a[1].name.length - b[1].name.length || a[1].id.localeCompare(b[1].id));

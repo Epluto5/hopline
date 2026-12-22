@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Explore how a codebase connects: who calls a function, and what it calls." />
+    <meta name="description" content="See what each part of a program does and what uses it, explained at your level." />
     <title>Whocalls</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='8' fill='%23111'/%3E%3Cg fill='none' stroke-width='5'%3E%3Cpath d='M0 8h4c9 0 8 9 17 9' stroke='%23e0282e'/%3E%3Cpath d='M0 26h4c9 0 8-9 17-9' stroke='%23ffcb05'/%3E%3C/g%3E%3Ccircle cx='22' cy='17' r='6' fill='%23111' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E" />
   </head>
@@ -18,34 +18,28 @@
         Whocalls
       </h1>
       <div class="finder">
-        <input id="search" type="search" role="combobox" aria-expanded="false" aria-controls="results" aria-label="Find a function or file" placeholder="Find a function or file" autocomplete="off" spellcheck="false" />
+        <input id="search" type="search" role="combobox" aria-expanded="false" aria-controls="results" autocomplete="off" spellcheck="false" />
         <kbd aria-hidden="true">/</kbd>
         <div id="results" class="results" hidden></div>
       </div>
-      <div class="sources">
-        <form id="repo-form">
-          <input id="repo" aria-label="Public GitHub repository" placeholder="GitHub owner/repo" autocomplete="off" spellcheck="false" />
-          <button>Load</button>
-        </form>
-        <button id="open-folder" class="primary">Open a folder</button>
-        <input id="folder-input" type="file" webkitdirectory multiple hidden />
-      </div>
+      <fieldset id="level" class="levels" aria-label="Explain at this level"></fieldset>
+      <button id="open" class="primary">Open project</button>
     </header>
     <p id="status" class="status" role="status" hidden></p>
     <main>
       <nav class="sidebar" aria-label="Files">
         <div class="sidebar-top">
-          <button id="overview">All files</button>
-          <label class="check"><input id="tests" type="checkbox" /> Tests</label>
+          <button id="overview"></button>
+          <label class="pill"><input id="tests" type="checkbox" /><span id="tests-label"></span></label>
         </div>
         <div id="list" class="list"></div>
       </nav>
       <section class="map" aria-label="Call map">
-        <div id="canvas"></div>
-        <p id="empty" class="empty" hidden></p>
+        <nav id="trail" class="trail" aria-label="Where you are"></nav>
+        <div class="canvas"><div id="canvas"></div><p id="empty" class="empty" hidden></p></div>
         <div class="controls">
           <fieldset id="depth" class="segments">
-            <legend>Stops away</legend>
+            <legend id="depth-label"></legend>
             <label><input type="radio" name="depth" value="1" checked /><span>1</span></label>
             <label><input type="radio" name="depth" value="2" /><span>2</span></label>
             <label><input type="radio" name="depth" value="3" /><span>3</span></label>
@@ -60,6 +54,24 @@
       </section>
       <aside id="details" class="details" aria-label="Details"></aside>
     </main>
+
+    <dialog id="start" aria-labelledby="start-title">
+      <button id="start-close" class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
+      <h2 id="start-title" tabindex="-1" autofocus>See what each part of a program does, and what uses it</h2>
+      <fieldset id="start-level" class="level-cards"><legend>How should we explain it?</legend></fieldset>
+      <h3>What do you want to look at?</h3>
+      <div class="choices">
+        <button id="open-folder" class="choice"><b>A folder on this computer</b><span>Your code is read in this page and never uploaded.</span></button>
+        <button id="open-example" class="choice"><b>The example</b><span>This app’s own code.</span></button>
+      </div>
+      <form id="repo-form">
+        <label for="repo">Or a public GitHub repository</label>
+        <div><input id="repo" placeholder="owner/repo, such as pallets/flask" autocomplete="off" autocapitalize="off" spellcheck="false" /><button>Load</button></div>
+        <p id="repo-error" class="field-error" role="alert"></p>
+      </form>
+      <p class="note">Reads Python, JavaScript and TypeScript.</p>
+      <input id="folder-input" type="file" webkitdirectory multiple hidden />
+    </dialog>
     <script type="module" src="/src/app/main.ts"></script>
   </body>
 </html>

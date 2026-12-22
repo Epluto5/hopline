@@ -101,7 +101,7 @@ function functionValue(raw: Node | null): Node | null {
 }
 
 export function parseJavaScript(path: string, root: Node): ParsedFile {
-  const b = new FileBuilder(path, root);
+  const b = new FileBuilder(path, root, "javascript");
   const { exports, starExports } = b.file;
 
   function visitChildren(node: Node, ctx: Context) {
@@ -186,7 +186,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         const value = field(member, "value");
         const fn = functionValue(value);
         if (fn && nameNode) {
-          const method = b.define(nameNode.text, "method", member, inner);
+          const method = b.define(nameNode.text, "method", member, inner, fn);
           info.members.set(method.name, method);
           visitBody(fn, inner, method, def);
           continue;
@@ -207,7 +207,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const key = field(child, child.type === "pair" ? "key" : "name");
       const fn = child.type === "method_definition" ? child : child.type === "pair" ? functionValue(field(child, "value")) : null;
       if (key && fn) {
-        const def = b.define(key.text.replace(/^["']|["']$/g, ""), "method", child, inner);
+        const def = b.define(key.text.replace(/^["']|["']$/g, ""), "method", child, inner, fn);
         members.set(def.name, def);
         visitBody(fn, inner, def, thisFor(fn, null));
       } else visit(child, ctx);
@@ -243,7 +243,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     if (targets.some(isModuleExports)) exports.set("default", { t: "alias", name });
     const fn = functionValue(value);
     if (fn) {
-      const def = b.define(name, "function", node, ctx);
+      const def = b.define(name, "function", node, ctx, fn);
       names.set(name, { t: "def", def });
       visitBody(fn, ctx, def, thisFor(fn, null));
     } else if (value?.type === "class") {
@@ -297,7 +297,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const isExport = main[0] === "module" || main[0] === "exports";
       const name = main.join(".") === "module.exports" ? field(fn, "name")?.text ?? "module.exports" : main[main.length - 1];
       const owner = isExport || main[0] === "this" || main[0] === "?" ? [] : [main[0]];
-      const def = b.define(name, isExport ? "function" : "method", node, { ...ctx, prefix: [...ctx.prefix, ...owner] });
+      const def = b.define(name, isExport ? "function" : "method", node, { ...ctx, prefix: [...ctx.prefix, ...owner] }, fn);
       for (const path of paths) attach(path, def, ctx);
       const cls = scopeOf(main[0], ctx.scope)?.names.get(main[0]);
       const thisClass = main[1] === "prototype" && cls?.t === "def" ? cls.def : null;
@@ -395,7 +395,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const fn = functionValue(value);
       if (value.type === "identifier") exports.set("default", { t: "alias", name: value.text });
       else if (fn) {
-        const def = b.define(field(fn, "name")?.text ?? "default", "function", node, ctx);
+        const def = b.define(field(fn, "name")?.text ?? "default", "function", node, ctx, fn);
         exports.set("default", { t: "def", def });
         visitBody(fn, ctx, def, thisFor(fn, null));
       } else if (value.type === "class") {
