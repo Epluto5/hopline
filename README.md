@@ -2,9 +2,13 @@
 
 See who calls a function, and what it calls, in Python, JavaScript and TypeScript projects.
 
-![Whocalls showing Flask's url_for, with its callers on the left and the functions it calls on the right](docs/screenshot.png)
+![Whocalls showing Flask's url_for, with its callers on the left and the function it calls on the right](docs/screenshot.png)
 
-Open a folder or type a public GitHub repository, then click from function to function. Each step shows the callers on the left, the callees on the right, and the source with every traced call highlighted.
+Your code is drawn like a transit map: every file is a colored line, and every function is a station. Open a folder or type a public GitHub repository, then travel from function to function. The callers are on the left, the functions it calls are on the right, and every traced call in the source is a link.
+
+**All files** shows how the whole project connects, from the files that start the work at the top to the ones everything relies on at the bottom:
+
+![Whocalls showing all of Flask's files as a transit map](docs/overview.png)
 
 Your code stays on your computer: parsing happens in the browser, and there is no server. The only network requests are to GitHub, when you load a repository from there.
 
@@ -44,11 +48,13 @@ So "No callers found" is a hint, not proof that code is unused.
 | `src/core/python.ts`, `src/core/javascript.ts` | Collect definitions and calls from a syntax tree |
 | `src/core/modules.ts` | Turns an import into a project file |
 | `src/core/resolve.ts` | Links calls to definitions |
-| `src/app/` | The interface: loading, map and panels |
+| `src/app/layout.ts` | Decides where stations and lines go |
+| `src/app/map.ts` | Draws the map as SVG, with zooming and animation |
+| `src/app/` | The rest of the interface: loading, panels and styles |
 | `test/` | Small multi-file projects with the exact links expected |
 
 Run the tests with `npm test`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The bundled fonts, Hanken Grotesk and JetBrains Mono, use the SIL Open Font License.

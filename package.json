@@ -12,11 +12,11 @@
   },
   "license": "MIT",
   "dependencies": {
-    "cytoscape": "^3.35.1",
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "web-tree-sitter": "^0.27.3"
   },
   "devDependencies": {
-    "@types/cytoscape": "^3.21.9",
     "@types/node": "^26.6.12",
     "tree-sitter-javascript": "^0.25.0",
     "tree-sitter-python": "^0.25.0",

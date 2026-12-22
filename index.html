@@ -5,36 +5,58 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Explore how a codebase connects: who calls a function, and what it calls." />
     <title>Whocalls</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 8h8l4 8h8M6 24h8l4-8' fill='none' stroke='%230b7a75' stroke-width='4'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='8' fill='%23111'/%3E%3Cg fill='none' stroke-width='5'%3E%3Cpath d='M0 8h4c9 0 8 9 17 9' stroke='%23e0282e'/%3E%3Cpath d='M0 26h4c9 0 8-9 17-9' stroke='%23ffcb05'/%3E%3C/g%3E%3Ccircle cx='22' cy='17' r='6' fill='%23111' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E" />
   </head>
   <body>
     <header class="bar">
-      <h1>Whocalls</h1>
-      <p id="project" class="project"></p>
+      <h1>
+        <svg viewBox="0 0 44 28" width="44" height="28" aria-hidden="true">
+          <path d="M0 5h9c10 0 10 9 20 9" class="line-0" />
+          <path d="M0 23h9c10 0 10-9 20-9" class="line-5" />
+          <circle cx="33" cy="14" r="8" />
+        </svg>
+        Whocalls
+      </h1>
+      <div class="finder">
+        <input id="search" type="search" role="combobox" aria-expanded="false" aria-controls="results" aria-label="Find a function or file" placeholder="Find a function or file" autocomplete="off" spellcheck="false" />
+        <kbd aria-hidden="true">/</kbd>
+        <div id="results" class="results" hidden></div>
+      </div>
       <div class="sources">
-        <button id="open-folder" class="primary">Open a folder</button>
         <form id="repo-form">
-          <input id="repo" aria-label="Public GitHub repository" placeholder="owner/repo on GitHub" autocomplete="off" spellcheck="false" />
+          <input id="repo" aria-label="Public GitHub repository" placeholder="GitHub owner/repo" autocomplete="off" spellcheck="false" />
           <button>Load</button>
         </form>
+        <button id="open-folder" class="primary">Open a folder</button>
         <input id="folder-input" type="file" webkitdirectory multiple hidden />
       </div>
     </header>
     <p id="status" class="status" role="status" hidden></p>
     <main>
-      <nav class="sidebar" aria-label="Functions and files">
-        <input id="search" type="search" aria-label="Find a function" placeholder="Find a function ( / )" autocomplete="off" spellcheck="false" />
-        <label class="check"><input id="tests" type="checkbox" /> Include tests</label>
+      <nav class="sidebar" aria-label="Files">
+        <div class="sidebar-top">
+          <button id="overview">All files</button>
+          <label class="check"><input id="tests" type="checkbox" /> Tests</label>
+        </div>
         <div id="list" class="list"></div>
       </nav>
       <section class="map" aria-label="Call map">
-        <div class="map-tools">
-          <button id="overview">All files</button>
-          <label id="depth-label">Steps <select id="depth"><option>1</option><option>2</option><option>3</option></select></label>
-        </div>
-        <div id="legend" class="legend"></div>
         <div id="canvas"></div>
         <p id="empty" class="empty" hidden></p>
+        <div class="controls">
+          <fieldset id="depth" class="segments">
+            <legend>Stops away</legend>
+            <label><input type="radio" name="depth" value="1" checked /><span>1</span></label>
+            <label><input type="radio" name="depth" value="2" /><span>2</span></label>
+            <label><input type="radio" name="depth" value="3" /><span>3</span></label>
+          </fieldset>
+          <p id="legend"></p>
+          <div class="zoom">
+            <button id="zoom-out" aria-label="Zoom out"><svg viewBox="0 0 16 16"><path d="M3 8h10" /></svg></button>
+            <button id="zoom-fit" aria-label="Show everything"><svg viewBox="0 0 16 16"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3" /></svg></button>
+            <button id="zoom-in" aria-label="Zoom in"><svg viewBox="0 0 16 16"><path d="M3 8h10M8 3v10" /></svg></button>
+          </div>
+        </div>
       </section>
       <aside id="details" class="details" aria-label="Details"></aside>
     </main>

@@ -1,247 +1,363 @@
-import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
-import type { Def, Edge } from "../core/model";
-import { basename } from "./dom";
+import { focusLayout, overviewLayout, type Box, type Layout, type Link, type Measure, type Port } from "./layout";
 import type { ProjectView } from "./state";
 
-const COLUMN_GAP = 110;
-const ROW_HEIGHT = 58;
-const COLUMN_LIMIT = 12;
 const MAX_OVERVIEW_FILES = 60;
-const FONT = '12px ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+const FONTS = {
+  title: '600 14px "Hanken Grotesk Variable"',
+  subtitle: '500 12px "Hanken Grotesk Variable"',
+  focus: '700 21px "Hanken Grotesk Variable"',
+};
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 2;
 
-const measure = document.createElement("canvas").getContext("2d")!;
+const context = document.createElement("canvas").getContext("2d")!;
+const measure: Measure = (text, size) => {
+  context.font = FONTS[size];
+  return Math.ceil(context.measureText(text).width);
+};
 
-function labelWidth(label: string): number {
-  measure.font = FONT;
-  return Math.max(...label.split("\n").map((line) => measure.measureText(line).width)) + 24;
+/** Text is measured before it is drawn, so the fonts have to be there first. */
+export const fontsReady = () => Promise.all(Object.values(FONTS).map((font) => document.fonts.load(font)));
+
+function svg<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, string | number> = {}, ...children: Node[]) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
+  element.append(...children);
+  return element;
 }
 
-const shorten = (text: string, max = 32) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-
-/** File names, with as many folders as it takes to tell them apart. */
-function uniqueLabels(files: string[]): Map<string, string> {
-  const labels = new Map<string, string>();
-  for (const file of files) {
-    const parts = file.split("/");
-    // `index.ts` and `__init__.py` say nothing without their folder.
-    let take = /^(index|__init__)\./.test(basename(file)) ? 2 : 1;
-    const tail = (path: string) => path.split("/").slice(-take).join("/");
-    while (take < parts.length && files.some((f) => f !== file && tail(f) === tail(file))) take++;
-    labels.set(file, tail(file));
-  }
-  return labels;
+function text(content: string, attributes: Record<string, string | number>) {
+  const element = svg("text", attributes);
+  element.textContent = content;
+  return element;
 }
 
-interface Column {
-  ids: string[];
-  hidden: number;
+type Point = [number, number];
+interface Camera {
+  x: number;
+  y: number;
+  zoom: number;
 }
 
-/** Callers fan out to the left of the chosen function, and the functions it calls to the right. */
+interface DrawnLink {
+  link: Link;
+  line: SVGPathElement;
+  casing: SVGPathElement;
+  train: SVGPathElement;
+  arrow: SVGPathElement;
+  group: SVGGElement;
+}
+
+const ease = (t: number) => 1 - (1 - t) ** 4;
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+
 export class CallMap {
-  private readonly cy: Core;
+  private readonly root = svg("svg", { class: "map-svg" });
+  private readonly stage = svg("g");
+  private layout: Layout | null = null;
+  private view: ProjectView | null = null;
+  private focus: { id: string; depth: number } | null = null;
   private readonly expanded = new Set<number>();
-  private current: { view: ProjectView; id: string; depth: number } | null = null;
+  private places = new Map<string, Point>();
+  private nodes = new Map<string, SVGGElement>();
+  private links: DrawnLink[] = [];
+  private camera: Camera = { x: 0, y: 0, zoom: 1 };
+  private frame = 0;
+  /** True once the person has moved the map, so a resize shouldn't move it back. */
+  private moved = false;
 
-  constructor(container: HTMLElement, onSelect: (id: string) => void) {
-    this.cy = cytoscape({ container, minZoom: 0.15, maxZoom: 2, autoungrabify: false, boxSelectionEnabled: false });
-    this.cy.on("tap", "node", (event) => {
-      const column = event.target.data("more") as number | undefined;
-      if (column !== undefined && this.current) {
-        this.expanded.add(column);
-        this.drawFocus();
-      } else onSelect(event.target.id());
-    });
-    this.cy.on("mouseover", "node", () => (container.style.cursor = "pointer"));
-    this.cy.on("mouseout", "node", () => (container.style.cursor = ""));
+  constructor(private readonly container: HTMLElement, private readonly onSelect: (id: string) => void) {
+    this.root.append(this.stage);
+    container.append(this.root);
+    this.listen();
     new ResizeObserver(() => {
-      this.cy.resize();
-      this.frame();
+      if (this.layout && !this.moved) this.jump(this.fitted());
     }).observe(container);
-    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyStyle());
-    this.applyStyle();
   }
 
   showFocus(view: ProjectView, id: string, depth: number) {
+    if (this.view !== view) this.places.clear();
+    this.view = view;
+    this.focus = { id, depth };
     this.expanded.clear();
-    this.current = { view, id, depth };
-    this.drawFocus();
+    this.draw(focusLayout(view, id, depth, this.expanded, measure));
   }
 
-  /** Draws files that call each other. Returns how many are drawn, out of how many. */
+  /** Returns how many files are drawn, out of how many. */
   showOverview(view: ProjectView): { shown: number; total: number } {
-    this.current = null;
-    const { files, total, links } = view.fileLinks(MAX_OVERVIEW_FILES);
-    const label = uniqueLabels(files);
-    const radius = 60 + files.length * 16;
-    const elements: ElementDefinition[] = [...files].sort().map((file, i) => {
-      const angle = (i / files.length) * 2 * Math.PI;
-      const text = shorten(label.get(file)!);
-      return {
-        data: { id: file, label: text, width: labelWidth(text), height: 28 },
-        classes: "file",
-        position: { x: radius * Math.cos(angle), y: radius * Math.sin(angle) },
-      };
-    });
-    for (const [key, link] of links) {
-      elements.push({
-        data: { id: key, source: link.from, target: link.to, weight: Math.min(5, 1 + Math.log2(link.calls)) },
-        classes: "file-link",
-      });
+    if (this.view !== view) this.places.clear();
+    this.view = view;
+    this.focus = null;
+    const layout = overviewLayout(view, MAX_OVERVIEW_FILES, Math.max(700, this.container.clientWidth * 1.15), measure);
+    this.draw(layout);
+    return { shown: layout.boxes.length, total: layout.total };
+  }
+
+  zoomBy(factor: number) {
+    const { clientWidth, clientHeight } = this.container;
+    this.moved = true;
+    this.animate(this.zoomed(factor, clientWidth / 2, clientHeight / 2));
+  }
+
+  fit() {
+    this.moved = false;
+    this.animate(this.fitted(true));
+  }
+
+  private draw(layout: Layout) {
+    const before = this.places;
+    this.layout = layout;
+    this.moved = false;
+    const origin = this.focus ? before.get(this.focus.id) : undefined;
+    this.places = new Map(layout.boxes.map((b) => [b.id, before.get(b.id) ?? origin ?? [b.x, b.y]]));
+
+    this.links = layout.links.map((link) => this.drawLink(link));
+    this.nodes = new Map(layout.boxes.map((box) => {
+      const node = this.drawBox(box);
+      if (before.size && !before.has(box.id)) node.classList.add("arriving");
+      return [box.id, node];
+    }));
+    this.stage.classList.remove("tracing");
+    this.stage.replaceChildren(
+      svg("g", { class: `lines ${layout.axis === "y" ? "overview" : ""}` }, ...this.links.map((l) => l.group)),
+      svg("g", {}, ...this.nodes.values()),
+    );
+    const camera = this.fitted();
+    // The first drawing appears in place; later ones move from where things were.
+    if (before.size) this.animate(camera, true);
+    else {
+      this.places = new Map(layout.boxes.map((b) => [b.id, [b.x, b.y]]));
+      this.place();
+      this.jump(camera);
     }
-    this.replace(elements);
-    this.cy.layout({
-      name: "cose", animate: false, randomize: false, fit: false,
-      nodeRepulsion: () => 60_000, idealEdgeLength: () => 110, nodeOverlap: 24, componentSpacing: 60, numIter: 1500,
-    }).run();
-    this.separate();
-    this.frame();
-    return { shown: files.length, total };
   }
 
-  /** The layout leaves some boxes overlapping; push those apart along the shorter way out. */
-  private separate() {
-    const boxes = this.cy.nodes().map((node) => ({ node, ...node.position(), w: node.data("width") + 18, h: 28 + 18 }));
-    for (let round = 0; round < 200; round++) {
-      let moved = false;
-      for (let i = 0; i < boxes.length; i++) {
-        for (let j = i + 1; j < boxes.length; j++) {
-          const a = boxes[i];
-          const b = boxes[j];
-          const overlapX = (a.w + b.w) / 2 - Math.abs(a.x - b.x);
-          const overlapY = (a.h + b.h) / 2 - Math.abs(a.y - b.y);
-          if (overlapX <= 0 || overlapY <= 0) continue;
-          moved = true;
-          const axis = overlapX < overlapY ? "x" : "y";
-          const push = (Math.min(overlapX, overlapY) / 2 + 0.5) * (a[axis] < b[axis] ? -1 : 1);
-          a[axis] += push;
-          b[axis] -= push;
-        }
-      }
-      if (!moved) break;
+  private drawBox(box: Box): SVGGElement {
+    const { w, h } = box;
+    const group = svg("g", { class: `station ${box.kind}`, tabindex: 0, role: "button" });
+    group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: box.kind === "focus" ? Math.min(h / 2, 36) : h / 2 }));
+    if (box.kind === "more") {
+      group.append(text(box.title, { x: 0, y: 5, "text-anchor": "middle", class: "title" }));
+      group.setAttribute("aria-label", `Show ${box.title}`);
+    } else {
+      const style = this.view!.colorOf(box.file);
+      const r = box.kind === "focus" ? 17 : box.kind === "file" ? 10 : 13;
+      const inset = box.kind === "focus" ? 36 : box.kind === "file" ? 19 : 24;
+      const x = -w / 2 + inset;
+      const left = x + r + (box.kind === "file" ? 7 : 10);
+      group.append(svg("circle", { cx: x, cy: 0, r, class: `line-${style}` }));
+      group.append(text(this.view!.badge(box.file), { x, y: box.kind === "focus" ? 5 : 4, "text-anchor": "middle", class: `badge on-${style}` }));
+      if (box.subtitle) {
+        group.append(text(box.title, { x: left, y: box.kind === "focus" ? 1 : -2, class: "title" }));
+        group.append(text(box.subtitle, { x: left, y: box.kind === "focus" ? 20 : 14, class: "subtitle" }));
+      } else group.append(text(box.title, { x: left, y: 5, class: "title" }));
+      group.setAttribute("aria-label", box.subtitle ? `${box.title}, ${box.subtitle}` : box.title);
+      const title = svg("title");
+      title.textContent = box.id.replace(/@\d+$/, "").replace("#", "\n");
+      group.append(title);
     }
-    for (const { node, x, y } of boxes) node.position({ x, y });
-  }
-
-  private replace(elements: ElementDefinition[]) {
-    this.cy.elements().remove();
-    this.cy.add(elements);
-  }
-
-  private frame() {
-    this.cy.fit(undefined, 40);
-    if (this.cy.zoom() > 1.1) this.cy.zoom(1.1);
-    // A long column would shrink labels until nobody can read them; stay on the chosen function instead.
-    const focus = this.cy.$(".focus");
-    const tooSmall = focus.length > 0 && this.cy.zoom() < 0.6;
-    if (tooSmall) this.cy.zoom(0.7);
-    this.cy.center(tooSmall ? focus : undefined);
-  }
-
-  private drawFocus() {
-    const { view, id, depth } = this.current!;
-    const { defs } = view.graph;
-    const columnOf = new Map<string, number>([[id, 0]]);
-    const columns = new Map<number, Column>([[0, { ids: [id], hidden: 0 }]]);
-    const edges = new Map<string, Edge>();
-
-    const grow = (direction: 1 | -1) => {
-      let frontier = [id];
-      for (let step = 1; step <= depth && frontier.length; step++) {
-        const column = step * direction;
-        const found: Edge[] = frontier.flatMap((n) => (direction === 1 ? view.callees(n) : view.callers(n)));
-        const other = (e: Edge) => (direction === 1 ? e.to : e.from);
-        const fresh = [...new Set(found.map(other))].filter((n) => !columnOf.has(n));
-        const limit = this.expanded.has(column) ? Infinity : COLUMN_LIMIT;
-        const kept = fresh.length > limit + 1 ? fresh.slice(0, limit) : fresh;
-        kept.sort((a, b) => a.localeCompare(b));
-        for (const n of kept) columnOf.set(n, column);
-        if (kept.length) columns.set(column, { ids: kept, hidden: fresh.length - kept.length });
-        for (const e of found) if (columnOf.has(other(e))) edges.set(`${e.from}\n${e.to}`, e);
-        frontier = kept;
-      }
+    const act = () => {
+      if (box.kind !== "more") return this.onSelect(box.id);
+      this.expanded.add(box.column);
+      this.draw(focusLayout(this.view!, this.focus!.id, this.focus!.depth, this.expanded, measure));
     };
-    grow(1);
-    grow(-1);
-
-    const elements: ElementDefinition[] = [];
-    const label = (def: Def) =>
-      def.kind === "module" ? `${shorten(def.name)}\ntop-level code` : `${shorten(def.qualname)}\n${shorten(basename(def.file))}`;
-    const width = (column: number) => Math.max(...columns.get(column)!.ids.map((n) => labelWidth(label(defs.get(n)!))));
-
-    for (const direction of [1, -1]) {
-      let x = 0;
-      for (let step = 0; columns.has(step * direction); step++) {
-        const index = step * direction;
-        if (step > 0) x += direction * (width(index - direction) / 2 + COLUMN_GAP + width(index) / 2);
-        if (index === 0 && direction === -1) continue;
-        const { ids, hidden } = columns.get(index)!;
-        const rows = ids.length + (hidden ? 1 : 0);
-        const y = (row: number) => (row - (rows - 1) / 2) * ROW_HEIGHT;
-        ids.forEach((n, row) => {
-          const def = defs.get(n)!;
-          elements.push({
-            data: { id: n, label: label(def), width: labelWidth(label(def)), height: 42 },
-            classes: index === 0 ? "focus" : direction === 1 ? "callee" : "caller",
-            position: { x, y: y(row) },
-          });
-        });
-        if (hidden) {
-          const text = `Show ${hidden} more`;
-          elements.push({
-            data: { id: `more:${index}`, more: index, label: text, width: labelWidth(text), height: 28 },
-            classes: "more",
-            position: { x, y: y(ids.length) },
-          });
-        }
-      }
-    }
-    for (const [key, e] of edges) {
-      const side = columnOf.get(e.to)! > 0 && columnOf.get(e.from)! >= 0 ? "out" : "in";
-      const sameColumn = e.from !== e.to && columnOf.get(e.from) === columnOf.get(e.to);
-      elements.push({ data: { id: key, source: e.from, target: e.to }, classes: `${side}${e.certain ? "" : " guess"}${sameColumn ? " bowed" : ""}` });
-    }
-    this.replace(elements);
-    this.frame();
+    group.addEventListener("click", act);
+    group.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      act();
+    });
+    group.addEventListener("pointerenter", () => this.trace(box.id));
+    group.addEventListener("pointerleave", () => this.trace(null));
+    group.addEventListener("focus", () => this.trace(box.id));
+    group.addEventListener("blur", () => this.trace(null));
+    return group;
   }
 
-  private applyStyle() {
-    const css = getComputedStyle(document.documentElement);
-    const color = (name: string) => css.getPropertyValue(`--${name}`).trim();
-    const node = (name: string) => ({ "background-color": color(`${name}-soft`), "border-color": color(name) });
-    this.cy.style([
-      {
-        selector: "node",
-        style: {
-          shape: "round-rectangle", width: "data(width)", height: "data(height)", label: "data(label)",
-          "text-valign": "center", "text-halign": "center", "text-wrap": "wrap", "text-max-width": "400px",
-          "font-family": "ui-monospace, SF Mono, Menlo, Consolas, monospace", "font-size": 12, "line-height": 1.25,
-          color: color("ink"), "background-color": color("surface"), "border-width": 1, "border-color": color("line-strong"),
-        },
-      },
-      { selector: ".caller", style: node("in") },
-      { selector: ".callee", style: node("out") },
-      {
-        selector: ".focus",
-        style: { "background-color": color("ink"), "border-color": color("ink"), color: color("surface"), "font-weight": "bold" },
-      },
-      { selector: ".more", style: { "border-style": "dashed", color: color("muted") } },
-      {
-        selector: "edge",
-        style: {
-          width: 1.5, "curve-style": "bezier", "target-arrow-shape": "triangle", "arrow-scale": 0.9,
-          "line-color": color("line-strong"), "target-arrow-color": color("line-strong"),
-        },
-      },
-      { selector: ".in", style: { "line-color": color("in"), "target-arrow-color": color("in") } },
-      { selector: ".out", style: { "line-color": color("out"), "target-arrow-color": color("out") } },
-      { selector: ".guess", style: { "line-style": "dashed" } },
-      // Bend around the boxes between two functions in the same column.
-      {
-        selector: ".bowed",
-        style: { "curve-style": "unbundled-bezier", "control-point-distances": [110], "control-point-weights": [0.5], opacity: 0.6 },
-      },
-      { selector: ".file-link", style: { width: "data(weight)", opacity: 0.7 } },
-    ]);
+  private drawLink(link: Link): DrawnLink {
+    const focus = this.focus?.id;
+    // A line takes the color of the file at its far end; in the overview, of the file that calls.
+    const end = link.from === focus ? link.to : link.from;
+    const file = this.layout!.boxes.find((b) => b.id === end)!.file;
+    const color = `line-${this.view!.colorOf(file)}`;
+    const casing = svg("path", { class: "casing", "stroke-width": link.width + 3 });
+    const line = svg("path", { class: `track ${color}${link.certain ? "" : " likely"}`, "stroke-width": link.width });
+    const train = svg("path", { class: "train", "stroke-width": Math.max(2, link.width * 0.45) });
+    const arrow = svg("path", { class: "arrow", d: "M-2.5,-3.2 L1.5,0 L-2.5,3.2" });
+    const title = svg("title");
+    title.textContent = link.title;
+    const group = svg("g", { class: "link" }, casing, line, train, arrow, title);
+    if (link.width < 5) arrow.setAttribute("visibility", "hidden");
+    return { link, line, casing, train, arrow, group };
+  }
+
+  /** Bring forward the lines of one station and fade the rest. */
+  private trace(id: string | null) {
+    const near = new Set<string>(id ? [id] : []);
+    for (const { link, group } of this.links) {
+      const on = !!id && (link.from === id || link.to === id);
+      group.classList.toggle("on", on);
+      if (on) near.add(link.from).add(link.to);
+    }
+    // Everything already leads to the chosen function, so fading would only flicker.
+    const useful = !!id && near.size > 1 && id !== this.focus?.id;
+    this.stage.classList.toggle("tracing", useful);
+    for (const [key, node] of this.nodes) node.classList.toggle("on", near.has(key));
+  }
+
+  /** Move every station and line to its current place. */
+  private place() {
+    for (const [id, node] of this.nodes) {
+      const [x, y] = this.places.get(id)!;
+      node.setAttribute("transform", `translate(${x},${y})`);
+    }
+    const boxes = new Map(this.layout!.boxes.map((b) => [b.id, b]));
+    const vertical = this.layout!.axis === "y";
+    for (const { link, line, casing, train, arrow } of this.links) {
+      const from = boxes.get(link.from)!;
+      const to = boxes.get(link.to)!;
+      const anchor = (box: Box, port: Port): Point => {
+        const [x, y] = this.places.get(box.id)!;
+        return vertical ? [x + port.offset, y + (port.side * box.h) / 2] : [x + (port.side * box.w) / 2, y + port.offset];
+      };
+      let points: [Point, Point, Point, Point];
+      if (from === to) {
+        // A function that calls itself loops over its own station.
+        const [x, y] = this.places.get(from.id)!;
+        const top = y - from.h / 2 + 2;
+        points = [[x + 46, top], [x + 46, top - 62], [x - 46, top - 62], [x - 46, top]];
+      } else {
+        const a = anchor(from, link.start);
+        const b = anchor(to, link.end);
+        const distance = vertical ? Math.abs(b[1] - a[1]) : Math.abs(b[0] - a[0]);
+        const sameSide = link.start.side === link.end.side;
+        const across = vertical ? Math.abs(b[0] - a[0]) : Math.abs(b[1] - a[1]);
+        const reach = sameSide ? Math.min(90, 30 + across * 0.18) : Math.max(28, distance * 0.55);
+        const out = (p: Point, port: Port): Point =>
+          vertical ? [p[0], p[1] + port.side * reach] : [p[0] + port.side * reach, p[1]];
+        points = [a, out(a, link.start), out(b, link.end), b];
+      }
+      const [a, c1, c2, b] = points;
+      const d = `M${a} C${c1} ${c2} ${b}`;
+      for (const path of [line, casing, train]) path.setAttribute("d", d);
+      // The arrow sits just before the far end, where the line has straightened out.
+      const t = from === to ? 0.5 : 0.92;
+      const u = 1 - t;
+      const at = (i: 0 | 1) => u ** 3 * a[i] + 3 * u * u * t * c1[i] + 3 * u * t * t * c2[i] + t ** 3 * b[i];
+      const slope = (i: 0 | 1) => u * u * (c1[i] - a[i]) + 2 * u * t * (c2[i] - c1[i]) + t * t * (b[i] - c2[i]);
+      const angle = (Math.atan2(slope(1), slope(0)) * 180) / Math.PI;
+      arrow.setAttribute("transform", `translate(${at(0)},${at(1)}) rotate(${angle})`);
+    }
+  }
+
+  private look(camera: Camera) {
+    this.camera = camera;
+    this.stage.setAttribute("transform", `translate(${camera.x},${camera.y}) scale(${camera.zoom})`);
+  }
+
+  private jump(camera: Camera) {
+    cancelAnimationFrame(this.frame);
+    this.look(camera);
+  }
+
+  private animate(camera: Camera, moveStations = false) {
+    cancelAnimationFrame(this.frame);
+    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : moveStations ? 520 : 220;
+    const from = this.camera;
+    const start = new Map(this.places);
+    const goal = moveStations ? this.layout!.boxes : [];
+    const began = performance.now();
+    const step = (now: number) => {
+      const t = duration ? ease(Math.min(1, Math.max(0, now - began) / duration)) : 1;
+      if (moveStations) {
+        for (const b of goal) {
+          const [x, y] = start.get(b.id)!;
+          this.places.set(b.id, [mix(x, b.x, t), mix(y, b.y, t)]);
+        }
+        this.place();
+      }
+      this.look({ x: mix(from.x, camera.x, t), y: mix(from.y, camera.y, t), zoom: mix(from.zoom, camera.zoom, t) });
+      if (t < 1) this.frame = requestAnimationFrame(step);
+    };
+    step(began);
+  }
+
+  /** The camera that shows everything, or stays readable around the chosen function if that would be tiny. */
+  private fitted(everything = false): Camera {
+    const { clientWidth: width, clientHeight: height } = this.container;
+    const { boxes } = this.layout!;
+    if (!boxes.length) return { x: 0, y: 0, zoom: 1 };
+    const left = Math.min(...boxes.map((b) => b.x - b.w / 2));
+    const right = Math.max(...boxes.map((b) => b.x + b.w / 2));
+    const top = Math.min(...boxes.map((b) => b.y - b.h / 2));
+    const bottom = Math.max(...boxes.map((b) => b.y + b.h / 2));
+    // Keep clear of the controls along the bottom.
+    const [padX, padTop, padBottom] = [28, 36, 76];
+    const zoom = Math.min(1.15, (width - padX * 2) / (right - left), (height - padTop - padBottom) / (bottom - top));
+    if (!everything && zoom < 0.55) {
+      const cx = this.focus ? 0 : (left + right) / 2;
+      const cy = this.focus ? 0 : top + (height / 2 - padTop) / 0.62;
+      return { x: width / 2 - cx * 0.62, y: height / 2 - cy * 0.62, zoom: 0.62 };
+    }
+    const safe = Math.max(MIN_ZOOM, zoom);
+    return {
+      x: width / 2 - ((left + right) / 2) * safe,
+      y: padTop + (height - padTop - padBottom) / 2 - ((top + bottom) / 2) * safe,
+      zoom: safe,
+    };
+  }
+
+  private zoomed(factor: number, x: number, y: number): Camera {
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.camera.zoom * factor));
+    const scale = zoom / this.camera.zoom;
+    return { x: x - (x - this.camera.x) * scale, y: y - (y - this.camera.y) * scale, zoom };
+  }
+
+  private listen() {
+    const pointers = new Map<number, Point>();
+    let travelled = 0;
+    const at = (event: PointerEvent | WheelEvent): Point => {
+      const box = this.container.getBoundingClientRect();
+      return [event.clientX - box.left, event.clientY - box.top];
+    };
+    this.root.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      this.moved = true;
+      // Pinching on a trackpad arrives as a wheel event with ctrlKey set.
+      const speed = event.ctrlKey ? 0.01 : 0.0015;
+      this.jump(this.zoomed(Math.exp(-event.deltaY * speed), ...at(event)));
+    }, { passive: false });
+    this.root.addEventListener("pointerdown", (event) => {
+      pointers.set(event.pointerId, at(event));
+      travelled = 0;
+    });
+    this.root.addEventListener("pointermove", (event) => {
+      const last = pointers.get(event.pointerId);
+      if (!last) return;
+      const now = at(event);
+      const other = [...pointers].find(([id]) => id !== event.pointerId)?.[1];
+      travelled += Math.hypot(now[0] - last[0], now[1] - last[1]);
+      pointers.set(event.pointerId, now);
+      if (travelled < 4) return;
+      this.moved = true;
+      this.root.classList.add("dragging");
+      if (!this.root.hasPointerCapture(event.pointerId)) this.root.setPointerCapture(event.pointerId);
+      if (other) {
+        const spread = (p: Point) => Math.hypot(p[0] - other[0], p[1] - other[1]) || 1;
+        this.jump(this.zoomed(spread(now) / spread(last), (now[0] + other[0]) / 2, (now[1] + other[1]) / 2));
+      } else {
+        this.jump({ ...this.camera, x: this.camera.x + now[0] - last[0], y: this.camera.y + now[1] - last[1] });
+      }
+    });
+    const release = (event: PointerEvent) => {
+      pointers.delete(event.pointerId);
+      if (!pointers.size) this.root.classList.remove("dragging");
+    };
+    this.root.addEventListener("pointerup", release);
+    this.root.addEventListener("pointercancel", release);
+    // The end of a drag must not count as a click on the station under the pointer.
+    this.root.addEventListener("click", (event) => {
+      if (travelled >= 4) event.stopPropagation();
+    }, { capture: true });
   }
 }

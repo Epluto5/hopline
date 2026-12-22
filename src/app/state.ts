@@ -1,13 +1,50 @@
 import type { CodeGraph, Def, Edge } from "../core/model";
 import { isTestFile } from "../core/resolve";
 
+/** How many line colors the stylesheet defines. */
+const COLORS = 10;
+
+/** Gives linked files different colors, using each color about equally often. */
+function assignColors(graph: CodeGraph): Map<string, number> {
+  const neighbours = new Map(graph.files.map((f) => [f, new Set<string>()]));
+  for (const edge of graph.edges) {
+    const from = graph.defs.get(edge.from)!.file;
+    const to = graph.defs.get(edge.to)!.file;
+    if (from === to) continue;
+    neighbours.get(from)!.add(to);
+    neighbours.get(to)!.add(from);
+  }
+  const used = new Array<number>(COLORS).fill(0);
+  const colors = new Map<string, number>();
+  for (const [file, near] of [...neighbours].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))) {
+    const taken = new Set([...near].map((n) => colors.get(n)));
+    const all = used.map((_, i) => i);
+    const free = all.filter((c) => !taken.has(c));
+    const color = (free.length ? free : all).reduce((best, c) => (used[c] < used[best] ? c : best));
+    used[color]++;
+    colors.set(file, color);
+  }
+  return colors;
+}
+
 /** The analyzed project, filtered by whether tests are shown. */
 export class ProjectView {
   includeTests = false;
   readonly texts: Map<string, string>;
+  private readonly colors: Map<string, number>;
 
   constructor(readonly graph: CodeGraph, files: { path: string; text: string }[]) {
+    this.colors = assignColors(graph);
     this.texts = new Map(files.map((f) => [f.path, f.text]));
+  }
+
+  colorOf(file: string): number {
+    return this.colors.get(file) ?? 0;
+  }
+
+  /** The letters on a file's colored bullet. */
+  badge(file: string): string {
+    return file.slice(file.lastIndexOf(".") + 1).replace(/^[mc](?=[jt]s)/, "");
   }
 
   shows(def: Def): boolean {

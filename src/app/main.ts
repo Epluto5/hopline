@@ -6,10 +6,12 @@ import typescriptUrl from "tree-sitter-typescript/tree-sitter-typescript.wasm?ur
 import { Analyzer } from "../core/analyze";
 import type { LanguageId } from "../core/languages";
 import { byId, plural } from "./dom";
+import { example } from "./example";
 import { canPickFolder, fromFileInput, loadRepo, parseRepo, pickFolder, type Project } from "./load";
-import { CallMap } from "./map";
-import { renderDetails, renderList, renderSummary } from "./panels";
+import { CallMap, fontsReady } from "./map";
+import { renderDetails, renderFiles, renderResults, renderSummary } from "./panels";
 import { ProjectView } from "./state";
+import "./fonts.css";
 import "./style.css";
 
 const GRAMMARS: Record<LanguageId, string> = {
@@ -18,12 +20,14 @@ const GRAMMARS: Record<LanguageId, string> = {
 const analyzer = new Analyzer({ runtime: runtimeUrl, grammar: (language) => GRAMMARS[language] });
 
 const search = byId<HTMLInputElement>("search");
-const depth = byId<HTMLSelectElement>("depth");
+const results = byId("results");
+const depth = byId<HTMLFieldSetElement>("depth");
 const tests = byId<HTMLInputElement>("tests");
 const status = byId("status");
 const repoInput = byId<HTMLInputElement>("repo");
 
 let view: ProjectView | null = null;
+let projectName = "";
 let selected: string | null = null;
 let loading = 0;
 
@@ -35,38 +39,57 @@ function say(message: string, isError = false) {
   status.classList.toggle("error", isError);
 }
 
+const steps = () => Number(depth.querySelector<HTMLInputElement>("input:checked")!.value);
+
 function draw() {
   if (!view) return;
   const empty = byId("empty");
-  empty.hidden = true;
-  renderList(byId("list"), view, search.value.trim(), selected, select);
-  byId("depth-label").hidden = !selected;
-  byId("overview").ariaPressed = String(!selected);
   const legend = byId("legend");
+  empty.hidden = true;
+  renderFiles(byId("list"), view, selected, select);
+  depth.hidden = !selected;
+  byId("overview").ariaPressed = String(!selected);
   if (selected) {
-    map.showFocus(view, selected, Number(depth.value));
+    map.showFocus(view, selected, steps());
     renderDetails(byId("details"), view, selected, select);
-    legend.innerHTML = '<span class="in">Callers</span><span class="out">What it calls</span><span class="guess">Likely, by name</span>';
-  } else {
-    const { shown, total } = map.showOverview(view);
-    renderSummary(byId("details"), view)(select);
-    legend.textContent = `Arrows point to the file being called.${shown < total ? ` Showing the ${shown} most connected of ${total} files.` : ""}`;
-    if (!shown) {
-      legend.textContent = "";
-      empty.textContent = total ? "No file here calls another. Pick one from the list." : view.graph.files.length ? "Only tests found. Turn on “Include tests” to see them." : "No Python, JavaScript or TypeScript files found here.";
-      empty.hidden = false;
-    }
+    legend.textContent = "Calls run left to right. Dashed lines are likely, not certain.";
+    return;
   }
+  const { shown, total } = map.showOverview(view);
+  renderSummary(byId("details"), view, projectName, select);
+  legend.textContent = shown ? `Calls run downward.${shown < total ? ` Showing the ${shown} most connected of ${total} files.` : ""}` : "";
+  if (!shown) {
+    empty.textContent = total ? "No file here calls another. Pick one from the list."
+      : view.graph.files.length ? "Only tests found. Turn on “Tests” to see them."
+      : "No Python, JavaScript or TypeScript files found here.";
+    empty.hidden = false;
+  }
+}
+
+function showResults(open: boolean) {
+  const query = search.value.trim();
+  results.hidden = !open || !query || !view;
+  search.ariaExpanded = String(!results.hidden);
+  if (!results.hidden) renderResults(results, view!, query, select);
 }
 
 function select(id: string | null, remember = true) {
   if (!view || (id && !view.graph.defs.has(id))) return;
   selected = id;
+  search.value = "";
+  showResults(false);
   const def = id ? view.graph.defs.get(id)! : null;
   if (def && !view.shows(def)) tests.checked = view.includeTests = true;
   if (remember) history.pushState(null, "", id ? `#${encodeURIComponent(id)}` : location.pathname + location.search);
   draw();
-  byId("list").querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  // Scroll only the list itself: on phones it is part of the page, which should start at the map.
+  const list = byId("list");
+  const current = list.querySelector<HTMLElement>("[aria-current=true]");
+  if (current && list.scrollHeight > list.clientHeight) {
+    const offset = current.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset < 0 || offset > list.clientHeight - 40) list.scrollTop += offset - list.clientHeight / 2;
+  }
+  scrollTo({ top: 0 });
 }
 
 /** `search` replaces the address query, so a loaded GitHub repository can be shared as a link. */
@@ -79,11 +102,12 @@ async function open(load: () => Promise<Project | null>, address: string | null,
     const graph = await analyzer.analyze(project.files, (done, total) => {
       if (turn === loading) say(`Reading ${done} of ${total} files…`);
     });
+    await fontsReady();
     if (turn !== loading) return;
     view = new ProjectView(graph, project.files);
     view.includeTests = tests.checked;
-    const functions = [...graph.defs.values()].filter((d) => d.kind !== "module").length;
-    byId("project").textContent = `${project.name} · ${plural(graph.files.length, "file")}, ${plural(functions, "function")}`;
+    projectName = project.name;
+    document.title = `${project.name} · Whocalls`;
     if (address !== null) history.pushState(null, "", location.pathname + address);
     search.value = "";
     repoInput.value = parseRepo(project.name) ?? "";
@@ -100,16 +124,6 @@ function openRepo(input: string, address: string | null) {
   if (!repo) return say("Write the repository as owner/repo, for example pallets/flask.", true);
   repoInput.value = repo;
   void open(() => loadRepo(repo, say), address === null ? null : `?repo=${repo}`);
-}
-
-/** The example is this app's own source code. */
-async function example(): Promise<Project> {
-  const sources = import.meta.glob<string>("../**/*.ts", { query: "?raw", import: "default", eager: true });
-  const files = Object.entries(sources).map(([path, text]) => ({
-    path: path.startsWith("./") ? path.replace("./", "app/") : path.replace("../", ""),
-    text,
-  }));
-  return { name: "Example: Whocalls’ own code", files };
 }
 
 byId("open-folder").onclick = () => {
@@ -130,18 +144,35 @@ byId("repo-form").onsubmit = (event) => {
 };
 byId("overview").onclick = () => select(null);
 depth.onchange = draw;
-search.oninput = () => view && renderList(byId("list"), view, search.value.trim(), selected, select);
+byId("zoom-in").onclick = () => map.zoomBy(1.35);
+byId("zoom-out").onclick = () => map.zoomBy(1 / 1.35);
+byId("zoom-fit").onclick = () => map.fit();
+search.oninput = () => showResults(true);
+search.onfocus = () => showResults(true);
 tests.onchange = () => {
   if (!view) return;
   view.includeTests = tests.checked;
   if (selected && !view.shows(view.graph.defs.get(selected)!)) selected = null;
   draw();
 };
-search.onkeydown = (event) => {
-  if (event.key === "Enter") byId("list").querySelector<HTMLButtonElement>("button.row")?.click();
-};
+/** Arrow keys move through the results, starting from the search box. */
+byId("search").parentElement!.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    showResults(false);
+    search.blur();
+  }
+  const items = [...results.querySelectorAll<HTMLButtonElement>("button")];
+  if (event.key === "Enter" && event.target === search) items[0]?.click();
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const next = items.indexOf(event.target as HTMLButtonElement) + (event.key === "ArrowDown" ? 1 : -1);
+  (next < 0 ? search : items[next])?.focus();
+});
+addEventListener("pointerdown", (event) => {
+  if (!search.parentElement!.contains(event.target as Node)) showResults(false);
+});
 addEventListener("keydown", (event) => {
-  if (event.key === "/" && !(event.target as HTMLElement).matches("input, select")) {
+  if (event.key === "/" && !(event.target as HTMLElement).matches("input:not([type=radio], [type=checkbox])")) {
     event.preventDefault();
     search.focus();
   }
@@ -150,4 +181,4 @@ addEventListener("popstate", () => select(decodeURIComponent(location.hash.slice
 
 const repo = new URLSearchParams(location.search).get("repo");
 if (repo) openRepo(repo, null);
-else void open(example, null, location.hash ? undefined : "core/resolve.ts#buildGraph");
+else void open(async () => example, null, location.hash ? undefined : "app/panels.ts#renderDetails");
