@@ -128,7 +128,7 @@ export const WORDS: Record<Level, Words> = {
     outside: "What it reaches outside the program",
     outsideHint: "Based on well-known functions and libraries. Others may be missing.",
     legendFocus: "Arrows point from caller to callee.",
-    legendFiles: "Calls run downward. Only the strongest links are drawn. Point at a file to see the rest.",
+    legendFiles: "Calls run downward. Point at a file to see its weaker links too.",
     legendLikely: "Dashed lines are likely, not certain.",
     legendHandoff: "Dotted lines are callbacks, called later.",
     legendImpact: "Every line leads to the file that changes. Numbers count the affected functions in each file.",

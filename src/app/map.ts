@@ -1,6 +1,7 @@
 import type { Def, Edge } from "../core/model";
 import { titleOf } from "./explain";
 import { focusLayout, overviewLayout, roundedPath, routeLayout, type Box, type Layout, type Link, type Measure, type Point } from "./layout";
+import { takePicture, type Picture } from "./picture";
 import type { Folder, ProjectView } from "./state";
 import type { Level } from "./words";
 
@@ -144,6 +145,15 @@ export class CallMap {
     const title = (def: Def) => titleOf(def, scene.level);
     return scene.t === "route" ? routeLayout(view, scene.route, { width: width - 80, measure, narrow, title })
       : focusLayout(view, scene.id, { depth: scene.depth, expanded: this.expanded, measure, narrow, title });
+  }
+
+  /** The whole map as a picture, or null when there is nothing on it. */
+  picture(title: string): Promise<Picture> | null {
+    if (!this.layout?.boxes.length) return null;
+    this.trace(null);
+    this.jump(this.camera);
+    this.stage.querySelectorAll(".arriving").forEach((part) => part.classList.remove("arriving"));
+    return takePicture(this.stage, this.bounds(), title);
   }
 
   zoomBy(factor: number) {

@@ -103,3 +103,9 @@ test("says where code reaches out of the program", async () => {
   expect(touches("read")).toContain("files");
   expect(touches("plain")).toEqual([]);
 });
+
+test("looks through every base class before deciding that a method comes from a library", async () => {
+  expect(await linksOf({
+    "a.py": "from typing import Protocol\nclass Mixin(Protocol): pass\nclass App:\n    def run(self): pass\nclass Proxy(Mixin, App): pass\ncurrent: Proxy = make()\ndef go(): current.run()\n",
+  })).toContain("a.py:go -> a.py:App.run");
+});

@@ -15,6 +15,7 @@ import { findRoutes, planTour, type TourStop } from "./journeys";
 import { keepFolder, keptFolder } from "./keep";
 import { canPickFolder, fromFileInput, loadChange, loadRepo, parseChange, parseRepo, pickFolder, type ChangeRef, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
+import { download, toPng } from "./picture";
 import {
   folderSteps, moveThrough, renderChanges, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
 } from "./panels";
@@ -430,6 +431,28 @@ byId<HTMLInputElement>("change-file-input").onchange = async (event) => {
 };
 depth.onchange = draw;
 grouping.onchange = () => show(null, grouping.querySelector<HTMLInputElement>(":checked")!.value === "files" ? { t: "files" } : { t: "folder", path: "" });
+/** Names the picture after what is on the map, such as "flask, url for". */
+const pictureTitle = () => [...byId("trail").querySelectorAll("button")].filter((_, i, all) => i === 0 || i === all.length - 1).map((b) => b.textContent!.replace(" (example project)", ""));
+async function savePicture(how: "png" | "svg" | "copy") {
+  byId("picture-menu").hidePopover();
+  const [project, stop] = pictureTitle();
+  const what = mode.t === "changes" ? view()!.change!.title : mode.t === "impact" ? `What a change to ${stop} affects` : mode.t === "route" ? "A route" : stop;
+  try {
+    const picture = map.picture([project, what].filter(Boolean).join(": "));
+    if (!picture) return say("There is nothing on the map to save.", true);
+    const name = `${[project, what].filter(Boolean).join(" ").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 80)}.${how}`;
+    if (how === "svg") download(new Blob([(await picture).svg], { type: "image/svg+xml" }), name);
+    else if (how === "png") download(await toPng(await picture), name);
+    else {
+      // Safari only allows copying when the promise is handed over right away.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": picture.then(toPng) })]);
+      say("Copied. Paste it wherever you like.");
+    }
+  } catch {
+    say(how === "copy" ? "This browser didn’t allow copying. Save the picture instead." : "The picture couldn’t be made.", true);
+  }
+}
+for (const how of ["png", "svg", "copy"] as const) byId(`picture-${how}`).onclick = () => void savePicture(how);
 byId("zoom-in").onclick = () => map.zoomBy(1.35);
 byId("zoom-out").onclick = () => map.zoomBy(1 / 1.35);
 byId("zoom-fit").onclick = () => map.fit();

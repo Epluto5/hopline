@@ -295,7 +295,9 @@ export function makeValues(byPath: Map<string, ParsedFile>, finder: ModuleFinder
       if (value.t === "external") result = EXTERNAL;
       if (value.t !== "def" || !value.def.cls || value.def === cls) continue;
       const found = classMember(value.def, name, depth + 1);
-      if (found.t !== "unknown") return found;
+      // A library's class may have it, but another base of ours comes first.
+      if (found.t === "external") result = EXTERNAL;
+      else if (found.t !== "unknown") return found;
     }
     return result;
   }
