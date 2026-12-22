@@ -76,6 +76,31 @@ export async function pickFolder(progress: Progress): Promise<Project | null> {
   return readFiles(root.name, entries);
 }
 
+/** A folder that was dropped on the page. Null when it was something else. */
+export async function droppedFolder(root: FileSystemEntry | null, progress: Progress): Promise<Project | null> {
+  if (!root?.isDirectory) return null;
+  const entries: { path: string; file: File }[] = [];
+  async function walk(dir: FileSystemDirectoryEntry, prefix: string) {
+    const reader = dir.createReader();
+    // Each read gives up to 100 entries, until there are none left.
+    for (;;) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch.length) return;
+      for (const entry of batch) {
+        const path = prefix + entry.name;
+        if (entry.isDirectory) {
+          if (!isIgnoredDir(entry.name)) await walk(entry as FileSystemDirectoryEntry, `${path}/`);
+        } else if (isWanted(path)) {
+          entries.push({ path, file: await new Promise((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject)) });
+          if (entries.length % 100 === 0) progress(`Found ${plural(entries.length, "file")}…`);
+        }
+      }
+    }
+  }
+  await walk(root as FileSystemDirectoryEntry, "");
+  return readFiles(root.name, entries);
+}
+
 /** For browsers without a folder picker: files from `<input webkitdirectory>`. */
 export function fromFileInput(list: FileList): Promise<Project> {
   const all = [...list];

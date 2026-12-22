@@ -231,6 +231,11 @@ export class CallMap {
     };
     group.addEventListener("click", act);
     group.addEventListener("keydown", (event) => {
+      if (event.key.startsWith("Arrow")) {
+        event.preventDefault();
+        this.step(box, event.key);
+        return;
+      }
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       act();
@@ -240,6 +245,22 @@ export class CallMap {
     group.addEventListener("focus", () => this.trace(box.id));
     group.addEventListener("blur", () => this.trace(null));
     return group;
+  }
+
+  /** Moves the keyboard focus to the closest station in the direction of an arrow key. */
+  private step(from: Box, key: string) {
+    const isSideways = key === "ArrowLeft" || key === "ArrowRight";
+    const sign = key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1;
+    let [next, least]: [Box | null, number] = [null, Infinity];
+    for (const box of this.layout!.boxes) {
+      const [dx, dy] = [box.x - from.x, box.y - from.y];
+      const ahead = sign * (isSideways ? dx : dy);
+      const aside = Math.abs(isSideways ? dy : dx);
+      // Straight ahead counts for more than close by but off to the side.
+      const cost = ahead + aside * 2;
+      if (box !== from && ahead > 4 && cost < least) [next, least] = [box, cost];
+    }
+    if (next) this.nodes.get(next.id)?.focus();
   }
 
   private drawLink(link: Link): DrawnLink {

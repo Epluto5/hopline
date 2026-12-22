@@ -220,6 +220,7 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .lines.arriving { animation-delay: 0.3s; }
 @keyframes arrive { from { opacity: 0; } }
 
+.dropping::after { content: "Drop it here to open it"; position: fixed; inset: 12px; z-index: 9; display: grid; place-items: center; border: 4px dashed var(--hop); border-radius: 24px; background: rgb(8 33 28 / 0.75); color: #fff; font: 700 34px var(--title); pointer-events: none; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; font-size: 18px; }
 .controls { display: flex; flex: none; align-items: center; gap: 18px; min-height: 64px; padding: 0 18px; }
 #legend { flex: 1; color: var(--muted); font-size: 14px; line-height: 1.35; text-wrap: pretty; }
@@ -420,7 +421,11 @@ dialog > .note { margin-top: 14px; }
 }
 @media (max-width: 620px) {
   /* The map is a strip that scrolls with the page, so it needs no zoom or depth. */
-  .segments, .zoom { display: none; }
+  .segments:not(.wide), .zoom { display: none; }
+  .views { grid-template-columns: 1fr 1fr; }
+  .views button { justify-content: flex-start; padding: 0 12px; font-size: 15px; }
+  .views svg { width: 18px; }
+  .tool { margin-left: 0; }
   #legend { display: block; }
   .trail { height: 48px; }
   .controls { min-height: 0; padding: 0 18px 16px; }

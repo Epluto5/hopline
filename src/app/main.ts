@@ -13,7 +13,7 @@ import { example } from "./example";
 import { titleOf } from "./explain";
 import { findRoutes, planTour, type TourStop } from "./journeys";
 import { keepFolder, keptFolder } from "./keep";
-import { canPickFolder, fromFileInput, loadChange, loadRepo, parseChange, parseRepo, pickFolder, type ChangeRef, type Project } from "./load";
+import { canPickFolder, droppedFolder, fromFileInput, loadChange, loadRepo, parseChange, parseRepo, pickFolder, type ChangeRef, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
 import { download, toPng } from "./picture";
 import {
@@ -485,6 +485,37 @@ addEventListener("keydown", (event) => {
   if (event.key === "/" && !document.querySelector("dialog[open]") && !(event.target as HTMLElement).matches("textarea, input:not([type=radio], [type=checkbox])")) {
     event.preventDefault();
     search.focus();
+  }
+});
+
+/** Drop a folder on the page to open it, or a diff to see it on the map. */
+const isDrop = (event: DragEvent) => !!event.dataTransfer?.types.includes("Files");
+addEventListener("dragover", (event) => {
+  if (!isDrop(event)) return;
+  event.preventDefault();
+  document.body.classList.add("dropping");
+});
+addEventListener("dragleave", (event) => {
+  // It also fires on the way from one part of the page to the next.
+  if (!event.relatedTarget) document.body.classList.remove("dropping");
+});
+addEventListener("drop", async (event) => {
+  if (!isDrop(event)) return;
+  event.preventDefault();
+  document.body.classList.remove("dropping");
+  const [item] = event.dataTransfer!.items;
+  // Both have to be asked for before anything else happens, or the browser takes them away.
+  const entry = item.webkitGetAsEntry();
+  const file = item.getAsFile();
+  if (entry?.isDirectory) {
+    start.close();
+    return void open("folder", () => droppedFolder(entry, say));
+  }
+  const problem = file && /\.(diff|patch|txt)$/.test(file.name) ? takeChange(await file.text()) : "Drop a folder with code, or a diff file.";
+  if (problem) say(problem, true);
+  else {
+    start.close();
+    changeDialog.close();
   }
 });
 
