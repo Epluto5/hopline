@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Explore how a codebase connects: who calls a function, and what it calls." />
+    <title>Whocalls</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 8h8l4 8h8M6 24h8l4-8' fill='none' stroke='%230b7a75' stroke-width='4'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <header class="bar">
+      <h1>Whocalls</h1>
+      <p id="project" class="project"></p>
+      <div class="sources">
+        <button id="open-folder" class="primary">Open a folder</button>
+        <form id="repo-form">
+          <input id="repo" aria-label="Public GitHub repository" placeholder="owner/repo on GitHub" autocomplete="off" spellcheck="false" />
+          <button>Load</button>
+        </form>
+        <input id="folder-input" type="file" webkitdirectory multiple hidden />
+      </div>
+    </header>
+    <p id="status" class="status" role="status" hidden></p>
+    <main>
+      <nav class="sidebar" aria-label="Functions and files">
+        <input id="search" type="search" aria-label="Find a function" placeholder="Find a function ( / )" autocomplete="off" spellcheck="false" />
+        <label class="check"><input id="tests" type="checkbox" /> Include tests</label>
+        <div id="list" class="list"></div>
+      </nav>
+      <section class="map" aria-label="Call map">
+        <div class="map-tools">
+          <button id="overview">All files</button>
+          <label id="depth-label">Steps <select id="depth"><option>1</option><option>2</option><option>3</option></select></label>
+        </div>
+        <div id="legend" class="legend"></div>
+        <div id="canvas"></div>
+        <p id="empty" class="empty" hidden></p>
+      </section>
+      <aside id="details" class="details" aria-label="Details"></aside>
+    </main>
+    <script type="module" src="/src/app/main.ts"></script>
+  </body>
+</html>
