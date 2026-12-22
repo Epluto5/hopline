@@ -312,7 +312,7 @@ function describeStep({ step, helpers, touches }: Part, level: Level): string {
   const others = simple ? helpers.filter((d) => !named.has(plainWords(d.name))) : helpers;
   const names = [...new Set(others.map((d) => (simple ? `“${titleOf(d, level)}”` : code(d.kind === "method" ? d.qualname : d.name))))];
   const outside = [...new Set(touches.map((t) => (simple ? STEP_TOUCHES[t.kind][1] : code(t.via))))].filter(Boolean);
-  const using = simple ? `${names.length ? `, with help from ${list(names, 3)}` : ""}${outside.length ? `, ${list(outside, 2)}` : ""}`
+  const tool = simple ? `${names.length ? `, with help from ${list(names, 3)}` : ""}${outside.length ? `, ${list(outside, 2)}` : ""}`
     : names.length + outside.length ? `, using ${list([...names, ...outside], 3)}` : "";
   const subject = step.subject?.length ? list(step.subject.map((s) => (simple ? thing(s) : code(s))), 3) : "";
   switch (step.kind) {
@@ -320,40 +320,40 @@ function describeStep({ step, helpers, touches }: Part, level: Level): string {
       const asked = simple ? step.asks && inWords(step.asks) : step.test && code(step.test);
       const says = step.message ? `: “${step.message}”` : "";
       if (!asked || asked.length > MAX_CONDITION) {
-        if (step.ends === "error") return simple ? `Checks that all is well, and stops with an error if not${says || using}` : `Validates, and raises an error on failure${says || using}`;
-        if (step.ends === "return") return simple ? `Checks something, and may finish early${using}` : `Checks a condition that can return early${using}`;
-        return simple ? `Checks something, and only does the next part if it fits${using}` : `Branches on a condition${using}`;
+        if (step.ends === "error") return simple ? `Checks that all is well, and stops with an error if not${says || tool}` : `Validates, and raises an error on failure${says || tool}`;
+        if (step.ends === "return") return simple ? `Checks something, and may finish early${tool}` : `Checks a condition that can return early${tool}`;
+        return simple ? `Checks something, and only does the next part if it fits${tool}` : `Branches on a condition${tool}`;
       }
       const may = step.surely ? "" : "may ";
       if (step.ends === "error") return simple ? `If ${asked}, ${may ? "may stop" : "stops"} with an error${says}` : `If ${asked}, ${may ? "may raise" : "raises"} an error${says}`;
-      if (step.ends === "return") return simple ? `If ${asked}, ${may ? "may finish early" : "finishes here"}${using}` : `If ${asked}, ${may ? "may return early" : "returns early"}${using}`;
+      if (step.ends === "return") return simple ? `If ${asked}, ${may ? "may finish early" : "finishes here"}${tool}` : `If ${asked}, ${may ? "may return early" : "returns early"}${tool}`;
       const other = step.otherwise ? (simple ? ", and otherwise does something else" : ", with an alternative") : "";
       if (names.length) return simple ? `If ${asked}, asks ${list(names, 3)} for help${other}` : `If ${asked}, uses ${list([...names, ...outside], 3)}${other}`;
       if (outside.length) return simple ? `If ${asked}, does something extra, ${list(outside, 2)}${other}` : `If ${asked}, uses ${list(outside, 3)}${other}`;
       return simple ? `If ${asked}, does something extra${other}` : `Branches on ${asked}${other}`;
     }
     case "choose":
-      return simple ? `Picks one of several paths${using}` : `Switches between several cases${using}`;
+      return simple ? `Picks one of several paths${tool}` : `Switches between several cases${tool}`;
     case "repeat":
-      if (step.whileLoop) return simple ? `Keeps repeating until it’s done${using}` : `Loops while a condition holds${using}`;
-      return simple ? `Goes through ${subject || "a list"} one by one${using}` : `Loops over ${subject || "a sequence"}${using}`;
+      if (step.whileLoop) return simple ? `Keeps repeating until it’s done${tool}` : `Loops while a condition holds${tool}`;
+      return simple ? `Goes through ${subject || "a list"} one by one${tool}` : `Loops over ${subject || "a sequence"}${tool}`;
     case "attempt":
-      return simple ? `Tries something that might go wrong, with a backup plan${using}` : `Runs with error handling${using}`;
+      return simple ? `Tries something that might go wrong, with a backup plan${tool}` : `Runs with error handling${tool}`;
     case "borrow":
-      return simple ? `Opens something, uses it, and tidies up after${using}` : `Works inside a context manager${using}`;
+      return simple ? `Opens something, uses it, and tidies up after${tool}` : `Works inside a context manager${tool}`;
     case "return":
       if (step.empty) return simple ? "Finishes" : "Returns";
-      if (simple) return `Gives back ${subject || (step.gives ? describeResult(step.gives) : "the result")}${using}`;
-      return `Returns ${subject || (step.gives ? resultInCode(step.gives) : "the result")}${using}`;
+      if (simple) return `Gives back ${subject || (step.gives ? describeResult(step.gives) : "the result")}${tool}`;
+      return `Returns ${subject || (step.gives ? resultInCode(step.gives) : "the result")}${tool}`;
     case "yield":
-      return simple ? `Hands over one result, then waits${using}` : `Yields a value${using}`;
+      return simple ? `Hands over one result, then waits${tool}` : `Yields a value${tool}`;
     case "fail":
       return `${simple ? "Stops with an error" : "Raises an error"}${step.message ? `: “${step.message}”` : ""}`;
     case "define":
       return simple ? `Prepares a smaller helper, ${subject || "to use later"}` : `Defines ${subject || "a helper"}`;
     case "set":
       if (step.plain && subject) return simple ? `Gets ${subject} ready` : `Sets up ${subject}`;
-      return simple ? `Works out ${subject || "a value"}${using}` : `Sets ${subject || "a value"}${using}`;
+      return simple ? `Works out ${subject || "a value"}${tool}` : `Sets ${subject || "a value"}${tool}`;
     case "do":
       if (names.length) return simple ? `Asks ${list(names, 3)} to do ${names.length > 1 ? "their" : "its"} part` : `Uses ${list([...names, ...outside], 3)}`;
       return simple ? STEP_TOUCHES[touches[0].kind][0] : `Uses ${list(outside, 3)}`;
