@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { explain, plainWords, reachOf } from "../src/app/explain";
 import { ProjectView } from "../src/app/state";
+import type { Level } from "../src/app/words";
 import { graphOf } from "./helpers";
 
 const source = `
@@ -10,7 +11,7 @@ def url_for(endpoint, *, _external: bool = False) -> str:
     a = 1
     b = 2
     if not endpoint:
-        raise ValueError("x")
+        raise ValueError("no endpoint given")
     for part in parts:
         clean_up(part)
     return build(a)
@@ -33,8 +34,8 @@ test("explains the same function differently at each level", async () => {
   expect(beginner).toMatchObject({ lead: "Generate a URL to the given endpoint.", origin: "author" });
   expect(beginner.details).toEqual(["You give it “endpoint”, and you can add one optional extra.", "When it’s done, it gives you back text."]);
   expect(beginner.steps.map((s) => s.text)).toEqual([
-    "Works out “a” and “b”.",
-    "Checks that all is well, and stops with an error if not.",
+    "Gets “a” and “b” ready.",
+    "If “endpoint” is not set, stops with an error: “no endpoint given”.",
     "Goes through “parts” one by one, with help from “clean up”.",
     "Gives back the result, with help from “build”.",
   ]);
@@ -53,8 +54,54 @@ test("explains the same function differently at each level", async () => {
 
 test("says when a description is only a guess from the name", async () => {
   const { view, find } = await setup();
-  expect(explain(find("clean_up"), view, "beginner")).toMatchObject({ origin: "none", lead: "The author left no note about this one." });
+  expect(explain(find("clean_up"), view, "beginner")).toMatchObject({ origin: "name", lead: "Judging by its name, it cleans up." });
   expect(plainWords("parseHTMLFile_now")).toBe("parse html file now");
+  expect(plainWords("loadGitHubRepo")).toBe("load github repo");
+});
+
+test("explains code without comments from the code itself", async () => {
+  const files = {
+    "shop.jsx": `
+import { readFile } from "node:fs/promises";
+import { spawn } from "./gate";
+export async function prices({ shop, day }, opts) {
+  const cache = [];
+  if (!shop || day === "Sunday" || opts.strict) return null;
+  const res = await fetch(shop.url);
+  if (res.status > 400) { throw new Error(\`No prices for \${shop.name}\`); }
+  cache.forEach((p) => tidy(p));
+  spawn();
+  return { total: 1, items: cache };
+}
+function tidy(row) { row.price = 2; }
+export async function report(name) { return prices(await readFile(name), {}); }
+const Cart = ({ rows }) => <ul>{rows}</ul>;
+const isOpen = (shop) => shop.open;
+`,
+  };
+  const view = new ProjectView(await graphOf(files), Object.entries(files).map(([path, text]) => ({ path, text })));
+  const at = (name: string, level: Level) => explain([...view.graph.defs.values()].find((d) => d.name === name)!, view, level);
+
+  const prices = at("prices", "beginner");
+  expect(prices).toMatchObject({ origin: "code", lead: "Going by the code, it uses the internet." });
+  expect(prices.details).toEqual([
+    "You give it “shop”, “day” and “options”.", "When it’s done, it gives you back a bundle with “total” and “items”, or nothing.",
+    "It can wait for slow things, such as the internet, without freezing everything else.",
+  ]);
+  expect(prices.steps.map((s) => s.text)).toEqual([
+    "Gets “cache” ready.",
+    "If “shop” is not set, “day” is “Sunday”, or “strict” is set, finishes here.",
+    "Works out “response”, using the internet.",
+    "If “status” is more than 400, stops with an error: “No prices for …”.",
+    "Goes through “cache” one by one, with help from “tidy”.",
+    "Gives back a bundle with “total” and “items”.",
+  ]);
+  expect(at("prices", "intermediate").steps[1].text).toBe('If `!shop || day === "Sunday" || opts.strict`, returns early.');
+  expect(at("prices", "pro").details).toContain("Touches the network (`fetch`).");
+  expect(at("tidy", "beginner").lead).toBe("Going by the code, it changes “price”.");
+  expect(at("report", "beginner").details).toContain("It works with files on the computer. Through its helpers, it also uses the internet.");
+  expect(at("Cart", "beginner").lead).toBe("Judging by its name, it draws the “cart” part of the screen.");
+  expect(at("isOpen", "beginner").details[1]).toBe("When it’s done, it gives you back yes or no.");
 });
 
 test("counts indirect callers once and tests apart", async () => {

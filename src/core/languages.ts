@@ -23,11 +23,11 @@ export function isIgnoredDir(name: string): boolean {
   return name.startsWith(".") || IGNORED_DIRS.has(name);
 }
 
-/** Files that say how imports find their targets. */
+/** Files that say how imports find their targets, and which commands a project offers. */
 export function isConfigFile(path: string): boolean {
   const parts = path.split("/");
   const name = parts.pop()!;
-  return !parts.some(isIgnoredDir) && /^(package|[jt]sconfig(\.[\w-]+)*)\.json$/.test(name);
+  return !parts.some(isIgnoredDir) && /^((package|[jt]sconfig(\.[\w-]+)*)\.json|pyproject\.toml|setup\.(cfg|py))$/.test(name);
 }
 
 /** The language to parse a path with, or null when the file should be skipped. */

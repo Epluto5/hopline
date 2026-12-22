@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { docOf, fileDoc, readFunction } from "./facts";
-import type { Binding, Call, Def, DefKind, Origin, ParsedFile, Scope, TypeRef } from "./model";
+import { touchOf } from "./meaning";
+import type { Binding, Def, DefKind, Flow, ParsedFile, Scope } from "./model";
 
 export interface Context {
   scope: Scope;
@@ -61,7 +62,7 @@ export class FileBuilder {
       endLine: node.endPosition.row + 1,
     };
     if (kind === "class") {
-      def.cls = { members: new Map(), attrTypes: new Map(), bases: [] };
+      def.cls = { members: new Map(), attrs: new Map(), bases: [] };
       def.doc = docOf(node, node.childForFieldName("body"), this.language);
     } else {
       def.facts = readFunction(node, fn, this.language);
@@ -73,12 +74,15 @@ export class FileBuilder {
     return def;
   }
 
-  call(path: string[] | null, node: Node, ctx: Context, headType?: TypeRef, headFrom?: Origin) {
-    if (!path || path.length === 0) return;
-    const call: Call = { from: ctx.owner, path, scope: ctx.scope, line: line(node) };
-    if (headType) call.headType = headType;
-    if (headFrom) call.headFrom = headFrom;
-    this.file.calls.push(call);
+  /** Notes when code reaches out of the program. */
+  touch(node: Node, ctx: Context) {
+    const touch = touchOf(node, this.language);
+    if (touch) (ctx.owner.touches ??= []).push(touch);
+  }
+
+  call(path: string[] | null, node: Node, ctx: Context, flow?: Flow) {
+    this.touch(node, ctx);
+    if (path?.length) this.file.calls.push({ from: ctx.owner, path, scope: ctx.scope, line: line(node), ...(flow && { flow }) });
   }
 
   /** Records a plain name used as a value, which matters if it turns out to be a function. */
@@ -86,17 +90,42 @@ export class FileBuilder {
     if (path.includes("?")) return;
     this.file.calls.push({ from: ctx.owner, path, scope: ctx.scope, line: line(node), handoff: true });
   }
+
+  /** Records `user.name`, which matters if it turns out to be a property that runs code. */
+  read(path: string[], node: Node, ctx: Context, flow?: Flow) {
+    this.touch(node, ctx);
+    this.file.calls.push({ from: ctx.owner, path, scope: ctx.scope, line: line(node), read: true, ...(flow && { flow }) });
+  }
 }
+
+/** The scope that a new name belongs to. */
+function home(scope: Scope): Scope {
+  while (scope.isNarrow) scope = scope.parent!;
+  return scope;
+}
+
+export const setName = (scope: Scope, name: string, binding: Binding) => home(scope).names.set(name, binding);
 
 /** Give a variable the meaning of the name it is set to, unless it already has one. */
 export function bindRef(scope: Scope, name: string, path: string[]) {
-  if (!scope.names.has(name)) scope.names.set(name, { t: "ref", ref: { path, scope } });
+  const { names } = home(scope);
+  if (!names.has(name)) names.set(name, { t: "ref", ref: { path, scope } });
 }
 
-/** Record a variable without hiding a function or import already known by that name. */
-export function bindLocal(scope: Scope, name: string, type?: TypeRef, from?: Origin) {
-  const existing: Binding | undefined = scope.names.get(name);
-  if (!existing || (existing.t === "local" && !existing.type)) {
-    scope.names.set(name, { t: "local", ...(type && { type }), ...(from && { from }) });
-  }
+const MAX_OPTIONS = 4;
+
+/** Records a variable without hiding a function or import already known by that name. Set more than once, it can be any of the values. */
+export function bindLocal(scope: Scope, name: string, flow?: Flow) {
+  const { names } = home(scope);
+  const existing = names.get(name);
+  if (!existing || (existing.t === "local" && !existing.flow)) names.set(name, { t: "local", ...(flow && { flow }) });
+  else if (existing.t === "local" && flow) existing.flow = mixed(existing.flow!, flow);
+}
+
+/** One of two values. A written type says it all, so that stays as it is. */
+export function mixed(before: Flow, flow: Flow): Flow {
+  if (before.f === "type") return before;
+  if (before.f !== "either") return { f: "either", of: [before, flow] };
+  if (before.of.length < MAX_OPTIONS) before.of.push(flow);
+  return before;
 }

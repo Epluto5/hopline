@@ -1,7 +1,7 @@
 import { languageFor } from "../core/languages";
-import type { Def, Edge } from "../core/model";
+import type { Def, Edge, TouchKind } from "../core/model";
 import { basename, h, plural } from "./dom";
-import { explain, originNote, type Explanation, reachOf, titleOf } from "./explain";
+import { explain, originNote, type Explanation, reachOf, titleOf, TOUCH_KINDS, touchName } from "./explain";
 import { highlight } from "./highlight";
 import { affectedBy, type TourStop } from "./journeys";
 import type { Mode, ProjectView } from "./state";
@@ -230,6 +230,7 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
           h("span", { className: "where" }, level === "beginner" ? `used by ${n}` : plural(n, "caller")), h("span", { className: "track" }, bar));
       }),
       !ranked.length && note("No calls between functions were found.")),
+    outside(view, level, select),
   );
   const broken = view.graph.filesWithErrors;
   if (broken.length) {
@@ -238,6 +239,32 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
       h("ul", {}, ...broken.slice(0, 50).map((f) => h("li", {}, h("code", {}, f))))));
   }
   root.scrollTop = 0;
+}
+
+/** Where the program meets the outside world: the internet, files, a database and so on. */
+function outside(view: ProjectView, level: Level, select: Select) {
+  const byKind = new Map(TOUCH_KINDS.map((kind): [TouchKind, Map<Def, Set<string>>] => [kind, new Map()]));
+  for (const def of view.graph.defs.values()) {
+    if (!view.shows(def)) continue;
+    for (const { kind, via } of def.touches ?? []) {
+      const places = byKind.get(kind)!;
+      places.set(def, (places.get(def) ?? new Set()).add(via));
+    }
+  }
+  const kinds = [...byKind].filter(([, places]) => places.size);
+  return h("section", { className: "outside", hidden: !kinds.length }, h("h3", {}, WORDS[level].outside),
+    ...kinds.map(([kind, places]) => {
+      const group = h("details", {}, h("summary", {}, h("span", { className: "name" }, touchName(kind, level)), h("span", { className: "count" }, String(places.size))));
+      // Projects can have hundreds of these, so they are only listed when asked for.
+      group.addEventListener("toggle", () => {
+        if (group.childElementCount > 1) return;
+        const shown = [...places].slice(0, MAX_RESULTS);
+        group.append(h("div", { className: "strip" }, h("div", {}, ...shown.map(([def, via]) =>
+          stop(view, def, level === "beginner" ? view.labelOf(def.file) : `${[...via].slice(0, 2).join(", ")} in ${view.labelOf(def.file)}`, level, select)))),
+          ...(places.size > shown.length ? [note(`Showing the first ${MAX_RESULTS} of ${places.size}.`)] : []));
+      });
+      return group;
+    }), note(WORDS[level].outsideHint));
 }
 
 /** Lists everything that a change to one function could affect, nearest first. */

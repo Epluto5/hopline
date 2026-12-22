@@ -1,6 +1,8 @@
 import type { Node } from "web-tree-sitter";
-import { bindLocal, bindRef, FileBuilder, newScope, type Context } from "./builder";
-import { moduleName, type Def, type Member, type Origin, type ParsedFile, type Scope, type TypeRef } from "./model";
+import { bindLocal, bindRef, FileBuilder, mixed, newScope, setName, type Context } from "./builder";
+import { commentAbove } from "./facts";
+import { moduleName, type Def, type Flow, type Member, type ParsedFile, type Scope } from "./model";
+import { readDocTypes, readType } from "./types";
 
 const field = (node: Node, name: string) => node.childForFieldName(name);
 
@@ -12,7 +14,6 @@ const FUNCTION_WRAPPERS =
 const TRANSACTION_MODES = /^(immediate|exclusive|deferred)$/;
 /** Their result may well be something from this project: `Object.create(app)`, `useContext(Api)`. */
 const PASSES_ON = /^(Object|use[A-Z]\w*)$/;
-const LITERALS = new Set(["string", "template_string", "array", "regex", "number"]);
 
 function unwrap(node: Node): Node {
   while (["parenthesized_expression", "non_null_expression", "as_expression", "satisfies_expression", "await_expression"].includes(node.type)) {
@@ -45,40 +46,97 @@ function pathOf(raw: Node): string[] {
   }
 }
 
-function plainType(path: string[], scope: Scope): TypeRef | undefined {
-  return path.includes("?") ? undefined : { path, scope };
-}
+const named = (path: string[], scope: Scope): Flow | undefined => (path.includes("?") ? undefined : { f: "name", path, scope });
 
-function newType(node: Node | null, scope: Scope): TypeRef | undefined {
-  if (!node) return undefined;
-  const value = unwrap(node);
-  return value.type === "new_expression" ? plainType(pathOf(field(value, "constructor")!), scope) : undefined;
-}
+const either = (flows: (Flow | undefined)[]): Flow | undefined => {
+  const of = flows.filter((f) => f !== undefined);
+  return of.length > 1 ? { f: "either", of } : of[0];
+};
 
-/** Reads `Foo`, `ns.Foo`, `Foo<T>` and `Foo | null`. */
-function annotationType(node: Node | null | undefined, scope: Scope): TypeRef | undefined {
+/** Reads a written type: `Foo`, `ns.Foo<T>`, `Foo[] | null`, or `{ foo: Foo }`. */
+function typed(raw: Node | null | undefined, scope: Scope): Flow | undefined {
+  const node = raw?.type === "type_annotation" ? raw.namedChildren[0] : raw;
   if (!node) return undefined;
-  switch (node.type) {
-    case "type_annotation":
-      return annotationType(node.namedChildren[0], scope);
-    case "type_identifier":
-    case "nested_type_identifier":
-      return plainType(pathOf(node), scope);
-    case "generic_type":
-      return annotationType(field(node, "name"), scope);
-    case "union_type": {
-      const options = node.namedChildren.filter((n) => n.text !== "null" && n.text !== "undefined");
-      return options.length === 1 ? annotationType(options[0], scope) : undefined;
+  if (node.type === "object_type" || node.type === "interface_body") {
+    const members = new Map<string, Member>();
+    for (const child of node.namedChildren) {
+      const name = field(child, "name")?.text;
+      const flow = child.type === "property_signature" ? typed(field(child, "type"), scope) : undefined;
+      if (name && flow) members.set(name, flow);
     }
+    return members.size ? { f: "shape", members } : undefined;
+  }
+  const type = readType(node.text, scope);
+  return type && { f: "type", type };
+}
+
+/** Where the value of an expression comes from. */
+function flowOf(raw: Node | null, scope: Scope): Flow | undefined {
+  if (!raw || /^(null|undefined)$/.test(raw.text)) return undefined;
+  if (raw.type === "as_expression" || raw.type === "satisfies_expression") {
+    const [value, type] = raw.namedChildren;
+    return (type && typed(type, scope)) ?? flowOf(value, scope);
+  }
+  const node = unwrap(raw);
+  if (node.id !== raw.id) return flowOf(raw.namedChildren[0], scope);
+  switch (node.type) {
+    case "identifier":
+    case "this":
+    case "super":
+      return named([node.text], scope);
+    case "member_expression": {
+      const path = named(pathOf(node), scope);
+      const of = path ? undefined : flowOf(field(node, "object"), scope);
+      return path ?? (of && { f: "member", of, name: field(node, "property")!.text });
+    }
+    case "subscript_expression": {
+      const of = flowOf(field(node, "object"), scope);
+      const index = field(node, "index");
+      return of && (index?.type === "string" ? { f: "member", of, name: unquote(index) } : { f: "each", of, at: "value" });
+    }
+    case "new_expression": {
+      const maker = field(node, "constructor")!;
+      if (pathOf(maker).includes("?")) return undefined;
+      const type = readType(`${maker.text}${field(node, "type_arguments")?.text ?? ""}`, scope);
+      return type && { f: "type", type };
+    }
+    case "call_expression": {
+      const source = moduleSource(node);
+      if (source !== null) return { f: "name", path: [moduleName(source)], scope };
+      const callee = field(node, "function")!;
+      const [first] = field(node, "arguments")?.namedChildren ?? [];
+      if (/^(Array\.from|structuredClone|Object\.freeze)$/.test(callee.text) && first) return flowOf(first, scope);
+      if (callee.text === "Object.values" && first) {
+        const of = flowOf(first, scope);
+        return of && { f: "list", of: [{ f: "each", of, at: "value" }] };
+      }
+      const fn = flowOf(callee, scope);
+      return fn && { f: "call", fn, loose: pathOf(callee).some((p) => PASSES_ON.test(p)) };
+    }
+    case "array":
+      return {
+        f: "list", of: node.namedChildren.map((n): Flow | undefined => {
+          const of = flowOf(n.type === "spread_element" ? n.namedChildren[0] : n, scope);
+          return of && n.type === "spread_element" ? { f: "each", of } : of;
+        }).filter((f) => f !== undefined),
+      };
+    case "ternary_expression":
+      return either([flowOf(field(node, "consequence"), scope), flowOf(field(node, "alternative"), scope)]);
+    case "binary_expression": {
+      const operator = field(node, "operator")!.text;
+      if (operator === "&&") return flowOf(field(node, "right"), scope);
+      return operator === "||" || operator === "??" ? either([flowOf(field(node, "left"), scope), flowOf(field(node, "right"), scope)]) : undefined;
+    }
+    case "assignment_expression":
+      return flowOf(field(node, "right"), scope);
+    case "string":
+    case "template_string":
+    case "regex":
+    case "number":
+      return { f: "library" };
     default:
       return undefined;
   }
-}
-
-function headType(node: Node, scope: Scope): TypeRef | undefined {
-  node = unwrap(node);
-  while (node.type === "member_expression") node = unwrap(field(node, "object")!);
-  return newType(node, scope);
 }
 
 /** Splits `a = b = value` into its targets and the final value. */
@@ -90,6 +148,9 @@ function assignmentChain(node: Node): { targets: Node[]; value: Node } {
   }
   return { targets, value: node };
 }
+
+/** The names in `export { a, b as c }`, without the comments between them. */
+const specifiers = (clause: Node) => clause.namedChildren.filter((n) => n.type === "export_specifier");
 
 const isModuleExports = (node: Node) => node.text === "module.exports";
 
@@ -103,45 +164,20 @@ function moduleSource(raw: Node | null): string | null {
   return arg?.type === "string" ? unquote(arg) : null;
 }
 
-/** The function that the result of a chain of calls comes from: `express.Router` for `express.Router().route("/")`. */
-function originOf(raw: Node | null, scope: Scope): Origin | undefined {
-  let node = raw && unwrap(raw);
-  let direct = true;
-  while (node) {
-    if (LITERALS.has(node.type)) return { path: ["Array"], scope, direct: false };
-    if (node.type === "call_expression") {
-      const path = pathOf(field(node, "function")!);
-      if (!path.includes("?")) return { path, scope, direct, passesOn: path.some((p) => PASSES_ON.test(p)) };
-      direct = false;
-      node = unwrap(field(node, "function")!);
-    } else if (node.type === "member_expression" || node.type === "subscript_expression") {
-      if (node.type === "subscript_expression") direct = false;
-      node = unwrap(field(node, "object")!);
-    } else return undefined;
-  }
-  return undefined;
-}
-
-/** What a function returns, if it has only one way to return. */
-function resultOf(body: Node | null): Node | null {
-  if (body?.type !== "statement_block") return body && unwrap(body);
-  const returns: Node[] = [];
+/** Everything that a function returns. */
+function returned(body: Node | null): Node[] {
+  if (body?.type !== "statement_block") return body ? [body] : [];
+  const values: Node[] = [];
   const collect = (node: Node) => {
     for (const child of node.namedChildren) {
-      if (child.type === "return_statement") returns.push(child);
+      if (child.type === "return_statement") {
+        if (child.namedChildCount) values.push(child.namedChildren[0]);
       // Functions and methods inside have returns of their own.
-      if (!field(child, "body") || /^(for|while|do|if|labeled)/.test(child.type)) collect(child);
+      } else if (!field(child, "body") || /^(for|while|do|if|labeled)/.test(child.type)) collect(child);
     }
   };
   collect(body);
-  const value = returns.length === 1 && returns[0].parent!.id === body.id ? returns[0].namedChildren[0] : null;
-  return value ? unwrap(value) : null;
-}
-
-/** Where a variable's value comes from. In `const user = db().user`, db doesn't return the user itself. */
-function resultOrigin(value: Node | null, scope: Scope): Origin | undefined {
-  const from = originOf(value, scope);
-  return from && { ...from, direct: from.direct && unwrap(value!).type === "call_expression" };
+  return values;
 }
 
 /** What a wrapper such as `memo(...)` receives. `await wrapper(...)` is a result, not a function. */
@@ -171,6 +207,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   const { exports, starExports } = b.file;
   /** Objects that a function makes and returns, by syntax node. */
   const products = new Map<number, Def>();
+  /** Without written types, comments often give them. */
+  const readsComments = /\.[cm]?jsx?$/.test(path);
 
   function visitChildren(node: Node, ctx: Context) {
     for (const child of node.namedChildren) visit(child, ctx);
@@ -186,36 +224,47 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     visit(value, ctx);
   }
 
-  function bindPattern(node: Node | null, ctx: Context, type?: TypeRef) {
+  function bindPattern(node: Node | null, ctx: Context, flow?: Flow) {
     if (!node) return;
+    const part = (name: string): Flow | undefined => flow && { f: "member", of: flow, name };
     switch (node.type) {
       case "identifier":
       case "shorthand_property_identifier_pattern":
-        bindLocal(ctx.scope, node.text, type);
+        bindLocal(ctx.scope, node.text, flow);
         return;
       case "required_parameter":
       case "optional_parameter": {
-        const written = annotationType(field(node, "type"), ctx.scope);
+        const written = typed(field(node, "type"), ctx.scope);
         const pattern = field(node, "pattern");
-        bindPattern(pattern, ctx, written);
+        const value = field(node, "value");
+        bindPattern(pattern, ctx, written ?? either([flow, flowOf(value, ctx.scope)]));
         // `constructor(private db: Database)` also declares `this.db`.
         const isProperty = node.children.some((n) => n.type === "accessibility_modifier" || n.type === "readonly");
         const cls = ctx.scope.thisClass;
-        if (isProperty && cls && written && pattern) cls.cls!.attrTypes.set(pattern.text, written);
-        const value = field(node, "value");
+        if (isProperty && cls && written && pattern) cls.cls!.attrs.set(pattern.text, written);
         if (value) visit(value, ctx);
         return;
       }
       case "assignment_pattern":
-      case "object_assignment_pattern":
-        bindPattern(field(node, "left"), ctx, type);
+      case "object_assignment_pattern": {
+        const left = field(node, "left")!;
+        const from = node.type === "object_assignment_pattern" ? part(left.text) : flow;
+        bindPattern(left, ctx, either([from, flowOf(field(node, "right"), ctx.scope)]));
         visit(field(node, "right")!, ctx);
         return;
+      }
       case "pair_pattern":
-        bindPattern(field(node, "value"), ctx);
+        bindPattern(field(node, "value"), ctx, flow);
         return;
       case "object_pattern":
+        for (const child of node.namedChildren) {
+          const name = child.type === "pair_pattern" ? field(child, "key")!.text : child.type === "shorthand_property_identifier_pattern" ? child.text : null;
+          bindPattern(child, ctx, name !== null ? part(name) : child.type === "object_assignment_pattern" ? flow : undefined);
+        }
+        return;
       case "array_pattern":
+        node.namedChildren.forEach((child, at) => bindPattern(child, ctx, flow && { f: "each", of: flow, at }));
+        return;
       case "rest_pattern":
         for (const child of node.namedChildren) bindPattern(child, ctx);
     }
@@ -237,8 +286,21 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     }
   }
 
+  /** What the function around a callback hands to it, by position. */
+  function callOf(fn: Node, scope: Scope): ((at: number) => Flow | undefined) | null {
+    let outer = fn.parent;
+    while (outer && /^(parenthesized|as|satisfies|non_null)_expression$/.test(outer.type)) outer = outer.parent;
+    const call = outer?.type === "arguments" ? outer.parent : null;
+    const callee = call && field(call, call.type === "new_expression" ? "constructor" : "function");
+    if (!callee) return null;
+    if (callee.type === "member_expression" && field(callee, "property")!.text === "then") return (at) => (at ? undefined : flowOf(field(callee, "object"), scope));
+    const flow = flowOf(callee, scope);
+    const arg = outer!.namedChildren.filter((n) => n.type !== "comment").findIndex((n) => n.startIndex <= fn.startIndex && n.endIndex >= fn.endIndex);
+    return flow ? (at) => ({ f: "given", fn: flow, arg, at }) : null;
+  }
+
   /** Visit a function's parameters and body in a scope of its own. `source` is the module that it receives, if any. */
-  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | null | undefined, source?: string) {
+  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | null | undefined, source?: string, node: Node = fn) {
     const inner: Context = {
       scope: newScope("function", ctx.scope, thisClass),
       owner,
@@ -246,15 +308,34 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     };
     const single = field(fn, "parameter");
     const params = single ? [single] : field(fn, "parameters")?.namedChildren ?? [];
-    for (const param of params) {
-      if (source !== undefined && param === params[0]) bindModule(param, source, inner.scope);
-      else bindPattern(param, inner);
-    }
+    const isOwn = owner !== ctx.owner;
+    const doc = isOwn && readsComments ? readDocTypes(commentAbove(node), ctx.scope) : null;
+    const given = isOwn || !params.length ? null : callOf(fn, ctx.scope);
+    params.filter((p) => p.type !== "comment").forEach((param, at) => {
+      if (source !== undefined && at === 0) return bindModule(param, source, inner.scope);
+      const type = doc?.params.get((field(param, "left") ?? param).text);
+      bindPattern(param, inner, type ? { f: "type", type } : given?.(at));
+      const written = field(param, "type");
+      if (isOwn && field(param, "pattern")?.type !== "this") (owner.takes ??= []).push(type ?? (written ? readType(written.text.replace(/^\s*:/, ""), inner.scope) : undefined));
+    });
     const body = field(fn, "body");
-    const result = owner === ctx.owner ? null : resultOf(body);
-    if (result?.type === "object") products.set(result.id, owner);
-    else if (result) owner.result = functionValue(result) ? owner : plainType(pathOf(result), inner.scope);
+    if (isOwn) {
+      const written = field(fn, "return_type");
+      const values = fn.type === "generator_function" || fn.children.some((n) => n.type === "*") ? [] : returned(body);
+      const only = values.length === 1 && (body?.type !== "statement_block" || values[0].parent!.parent!.id === body.id) ? unwrap(values[0]) : null;
+      if (only?.type === "object") products.set(only.id, owner);
+      else if (only && functionValue(only)) owner.result = owner;
+      // A written type says less than the object that is made: it has no code of its own.
+      const returns = typed(written, inner.scope) ?? (doc?.returns ? { f: "type" as const, type: doc.returns } : either(values.map((v) => flowOf(v, inner.scope))));
+      if (returns) owner.returns = returns;
+    }
     if (body) visit(body, inner);
+  }
+
+  /** `/** @type {User[]} *\/` above a variable. */
+  function docType(node: Node, scope: Scope): Flow | undefined {
+    const type = readsComments ? readDocTypes(commentAbove(node), scope).type : undefined;
+    return type && { f: "type", type };
   }
 
   const thisFor = (fn: Node, fallback: Def | null) => (fn.type === "arrow_function" ? undefined : fallback);
@@ -267,8 +348,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const clause = heritage.namedChildren.find((n) => n.type === "extends_clause");
       const base = clause ? field(clause, "value") : heritage.namedChildren[0];
       if (base && base.type !== "implements_clause") {
-        const ref = plainType(pathOf(base), ctx.scope);
-        if (ref) info.bases.push(ref);
+        const path = pathOf(base);
+        if (!path.includes("?")) info.bases.push({ path, scope: ctx.scope });
         visit(base, ctx);
       }
     }
@@ -290,11 +371,11 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         if (fn && nameNode) {
           const method = b.define(nameNode.text, "method", member, inner, fn);
           info.members.set(method.name, method);
-          visitBody(fn, inner, method, def);
+          visitBody(fn, inner, method, def, undefined, member);
           continue;
         }
-        const type = annotationType(field(member, "type"), ctx.scope) ?? newType(value, ctx.scope);
-        if (type && nameNode) info.attrTypes.set(nameNode.text, type);
+        const flow = typed(field(member, "type"), ctx.scope) ?? docType(member, ctx.scope) ?? flowOf(value, inner.scope);
+        if (flow && nameNode) info.attrs.set(nameNode.text, flow);
         if (value) visit(value, inner);
       } else visit(member, inner);
     }
@@ -307,12 +388,16 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     const isExport = name === "exports" || name === "default";
     const inner: Context = { ...ctx, prefix: name ? [...ctx.prefix, name] : ctx.prefix };
     for (const child of node.namedChildren) {
+      if (child.type === "spread_element") {
+        const flow = flowOf(child.namedChildren[0], ctx.scope);
+        if (flow) members.set(`...${members.size}`, flow);
+      }
       const key = field(child, child.type === "pair" ? "key" : "name");
       const fn = child.type === "method_definition" ? child : child.type === "pair" ? functionValue(field(child, "value")) : null;
       if (key && fn) {
         const def = b.define(key.text.replace(/^["']|["']$/g, ""), "method", child, inner, fn);
         members.set(def.name, def);
-        visitBody(fn, inner, def, thisFor(fn, null));
+        visitBody(fn, inner, def, thisFor(fn, null), undefined, child);
         continue;
       }
       const value = child.type === "pair" ? unwrap(field(child, "value")!) : child;
@@ -321,7 +406,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         continue;
       }
       const path = value.type === "shorthand_property_identifier" ? [value.text] : pathOf(value);
-      if (!path.includes("?")) members.set((key ?? value).text.replace(/^["']|["']$/g, ""), { path, scope: ctx.scope });
+      const flow = named(path, ctx.scope) ?? (key ? flowOf(value, ctx.scope) : undefined);
+      if (flow) members.set((key ?? value).text.replace(/^["']|["']$/g, ""), flow);
       // Exporting a function doesn't use it.
       if (path.includes("?") || !isExport) visit(child, ctx);
     }
@@ -337,15 +423,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
 
     if (source !== null) return bindModule(target, source, ctx.scope);
     if (target.type !== "identifier") {
-      bindPattern(target, ctx);
-      const from = target.type === "object_pattern" ? resultOrigin(value, ctx.scope) : undefined;
-      if (from?.direct) {
-        for (const child of target.namedChildren) {
-          const local = child.type === "pair_pattern" ? field(child, "value")! : child;
-          const part = child.type === "pair_pattern" ? field(child, "key")!.text : child.text;
-          if (/identifier/.test(local.type)) names.set(local.text, { t: "local", from: { ...from, part } });
-        }
-      }
+      bindPattern(target, ctx, typed(field(node, "type"), ctx.scope) ?? flowOf(value, ctx.scope));
       if (value) visit(value, ctx);
       return;
     }
@@ -355,7 +433,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     if (fn) {
       const def = b.define(name, "function", node, ctx, fn);
       names.set(name, { t: "def", def });
-      visitBody(fn, ctx, def, thisFor(fn, null));
+      visitBody(fn, ctx, def, thisFor(fn, null), undefined, node);
     } else if (value?.type === "class") {
       names.set(name, { t: "def", def: visitClass(value, ctx, name) });
     } else if (value && unwrap(value).type === "object") {
@@ -363,13 +441,11 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       if (members.size) names.set(name, { t: "object", members });
       else bindLocal(ctx.scope, name);
     } else {
-      const type = annotationType(field(node, "type"), ctx.scope) ?? newType(value, ctx.scope);
+      const type = typed(field(node, "type"), ctx.scope) ?? docType(node, ctx.scope);
       // `const save = debounce(saveNow)` is another way to call saveNow.
       const path = value ? pathOf(wrapped(value)[0] ?? value) : ["?"];
       if (!type && !path.includes("?")) bindRef(ctx.scope, name, path);
-      else {
-        bindLocal(ctx.scope, name, type, resultOrigin(value, ctx.scope));
-      }
+      else bindLocal(ctx.scope, name, type ?? flowOf(value, ctx.scope));
       if (value) visit(value, ctx);
     }
   }
@@ -387,11 +463,11 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const scope = scopeOf(target[0], ctx.scope);
       const owner = scope?.names.get(target[0]);
       if (owner?.t === "def" && (target.length === 2 || target[1] === "prototype")) {
-        owner.def.cls ??= { members: new Map(), attrTypes: new Map(), bases: [] };
+        owner.def.cls ??= { members: new Map(), attrs: new Map(), bases: [] };
         owner.def.cls.members.set(name, def);
       } else if (target.length === 2 && owner?.t === "object") {
         owner.members.set(name, def);
-      } else if (target.length === 2 && owner?.t === "local" && !owner.type) {
+      } else if (target.length === 2 && owner?.t === "local" && owner.flow?.f !== "type") {
         scope!.names.set(target[0], { t: "object", members: new Map([[name, def]]) });
       }
     }
@@ -417,7 +493,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       for (const path of paths) attach(path, def, ctx);
       const cls = scopeOf(main[0], ctx.scope)?.names.get(main[0]);
       const thisClass = main[1] === "prototype" && cls?.t === "def" ? cls.def : null;
-      return visitBody(fn, ctx, def, thisFor(fn, thisClass));
+      return visitBody(fn, ctx, def, thisFor(fn, thisClass), undefined, node);
     }
 
     if (targets.some(isModuleExports)) {
@@ -431,7 +507,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         return;
       } else if (value.type === "object") {
         for (const [key, member] of visitObject(value, ctx, "exports")) {
-          exports.set(key, "path" in member ? { t: "ref", ref: member } : "members" in member ? { t: "object", ...member } : { t: "def", def: member });
+          exports.set(key, "f" in member ? { t: "local", flow: member } : "members" in member ? { t: "object", ...member } : { t: "def", def: member });
         }
         return;
       }
@@ -441,9 +517,10 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const isNamedExport = path[0] === "exports" ? path.length === 2 : path.length === 3 && path[0] === "module" && path[1] === "exports";
       if (isNamedExport && value.type === "identifier") exports.set(name, { t: "alias", name: value.text });
       if (path.length === 2 && path[0] === "this") {
-        const type = newType(value, ctx.scope) ?? localType(value, ctx.scope);
-        const attrs = nearestThis(ctx.scope)?.cls?.attrTypes;
-        if (type && attrs && !attrs.has(name)) attrs.set(name, type);
+        const flow = docType(node, ctx.scope) ?? flowOf(value, ctx.scope);
+        const attrs = nearestThis(ctx.scope)?.cls?.attrs;
+        const before = attrs?.get(name);
+        if (flow && attrs) attrs.set(name, before ? mixed(before, flow) : flow);
       }
     }
     for (const target of targets) {
@@ -460,12 +537,6 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     const source = moduleSource(value);
     const scope = target.type === "identifier" ? scopeOf(target.text, ctx.scope) : null;
     if (source !== null && scope?.names.get(target.text)?.t === "local") bindModule(target, source, scope);
-  }
-
-  /** `this.db = db`, where `db` is a parameter with a written type. */
-  function localType(node: Node, scope: Scope): TypeRef | undefined {
-    const binding = node.type === "identifier" ? scope.names.get(node.text) : undefined;
-    return binding?.t === "local" ? binding.type : undefined;
   }
 
   function nearestThis(scope: Scope | null): Def | null {
@@ -507,14 +578,14 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const namespace = node.namedChildren.find((n) => n.type === "namespace_export");
       if (namespace) exports.set(namespace.namedChildren[0].text, { t: "import", ref: { source, imported: "*" } });
       else if (!clause) starExports.push(source);
-      for (const spec of clause?.namedChildren ?? []) {
+      for (const spec of clause ? specifiers(clause) : []) {
         const imported = field(spec, "name")!.text;
         exports.set(field(spec, "alias")?.text ?? imported, { t: "import", ref: { source, imported } });
       }
       return;
     }
     if (clause) {
-      for (const spec of clause.namedChildren) {
+      for (const spec of specifiers(clause)) {
         const name = field(spec, "name")!.text;
         exports.set(field(spec, "alias")?.text ?? name, { t: "alias", name });
       }
@@ -528,7 +599,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       else if (fn) {
         const def = b.define(field(fn, "name")?.text ?? "default", "function", node, ctx, fn);
         exports.set("default", { t: "def", def });
-        visitBody(fn, ctx, def, thisFor(fn, null));
+        visitBody(fn, ctx, def, thisFor(fn, null), undefined, node);
       } else if (value.type === "class") {
         exports.set("default", { t: "def", def: visitClass(value, ctx, field(value, "name")?.text ?? "default") });
       } else if (value.type === "object") {
@@ -536,7 +607,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       } else {
         const inner = wrapped(value)[0];
         const path = inner ? pathOf(inner) : ["?"];
-        if (!path.includes("?")) exports.set("default", { t: "ref", ref: { path, scope: ctx.scope } });
+        const flow = named(path, ctx.scope) ?? flowOf(value, ctx.scope);
+        if (flow) exports.set("default", path.includes("?") ? { t: "local", flow } : { t: "ref", ref: { path, scope: ctx.scope } });
         visit(value, ctx);
       }
       return;
@@ -550,16 +622,49 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     visitChildren(node, ctx);
   }
 
+  /** Types and values can share a name. Values matter more here. */
+  function bindType(name: string, flow: Flow, scope: Scope) {
+    if (!scope.names.has(name)) scope.names.set(name, { t: "local", flow });
+  }
+
+  /** `namespace util { export function assert() {} }` is used as `util.assert`. */
+  function visitNamespace(node: Node, ctx: Context) {
+    const name = field(node, "name")!.text;
+    const scope = newScope("function", ctx.scope);
+    const body = field(node, "body");
+    if (body) visitChildren(body, { ...ctx, scope, prefix: [...ctx.prefix, name] });
+    const members = new Map([...scope.names].map(([key, binding]): [string, Member] => [key, binding.t === "def" ? binding.def : { f: "name", path: [key], scope }]));
+    ctx.scope.names.set(name, { t: "object", members });
+  }
+
+  /** The names that a condition says something about: `if (shape instanceof Circle && ...)`. */
+  function narrowed(raw: Node | null, scope: Scope): [name: string, flow: Flow][] {
+    const node = raw && unwrap(raw);
+    if (node?.type !== "binary_expression") return [];
+    const [left, right] = [field(node, "left"), field(node, "right")!];
+    const operator = field(node, "operator")!.text;
+    if (operator === "&&") return [...narrowed(left, scope), ...narrowed(right, scope)];
+    const path = pathOf(right);
+    return operator === "instanceof" && left?.type === "identifier" && !path.includes("?") ? [[left.text, { f: "type", type: { path, scope } }]] : [];
+  }
+
   function visit(node: Node, ctx: Context) {
     switch (node.type) {
       case "comment":
       case "string":
       case "identifier":
       case "type_annotation":
-      case "interface_declaration":
-      case "type_alias_declaration":
       case "type_arguments":
         return;
+      case "interface_declaration":
+      case "type_alias_declaration": {
+        const flow = typed(field(node, "value") ?? field(node, "body"), ctx.scope);
+        if (flow) bindType(field(node, "name")!.text, flow, ctx.scope);
+        return;
+      }
+      case "internal_module":
+      case "module":
+        return visitNamespace(node, ctx);
       case "import_statement":
         return visitImport(node);
       case "export_statement":
@@ -568,14 +673,30 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       case "generator_function_declaration": {
         const name = field(node, "name")!.text;
         const def = b.define(name, "function", node, ctx);
-        ctx.scope.names.set(name, { t: "def", def });
+        setName(ctx.scope, name, { t: "def", def });
         return visitBody(node, ctx, def, null);
       }
       case "class_declaration":
       case "abstract_class_declaration": {
         const name = field(node, "name")!.text;
         const def = visitClass(node, ctx, name);
-        ctx.scope.names.set(name, { t: "def", def });
+        setName(ctx.scope, name, { t: "def", def });
+        return;
+      }
+      case "member_expression": {
+        const path = pathOf(node);
+        b.read(path, node, ctx, path[0] === "?" ? flowOf(node, ctx.scope) : undefined);
+        return visitChildren(node, ctx);
+      }
+      case "if_statement": {
+        const [condition, body, other] = ["condition", "consequence", "alternative"].map((name) => field(node, name));
+        visit(condition!, ctx);
+        const names = narrowed(condition, ctx.scope);
+        const scope = names.length ? newScope("function", ctx.scope) : ctx.scope;
+        if (names.length) scope.isNarrow = true;
+        for (const [name, flow] of names) scope.names.set(name, { t: "local", flow });
+        visit(body!, { ...ctx, scope });
+        if (other) visit(other, ctx);
         return;
       }
       case "variable_declarator":
@@ -594,9 +715,11 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       case "class":
         visitClass(node, ctx, field(node, "name")?.text ?? "(anonymous class)");
         return;
-      case "for_in_statement":
-        bindPattern(field(node, "left"), ctx);
+      case "for_in_statement": {
+        const of = field(node, "operator")?.text === "of" ? flowOf(field(node, "right"), ctx.scope) : undefined;
+        bindPattern(field(node, "left"), ctx, of && { f: "each", of });
         return visitChildren(node, ctx);
+      }
       case "catch_clause":
         bindPattern(field(node, "parameter"), ctx);
         return visit(field(node, "body")!, ctx);
@@ -615,8 +738,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         const receiver = loaded === null ? null : functionValue(field(node, "arguments")?.namedChildren[0] ?? null);
         if (loaded !== null && receiver) return visitBody(receiver, ctx, ctx.owner, thisFor(receiver, null), loaded);
         if (last === "bind") b.handoff(path.slice(0, -1), node, ctx);
-        else if (last === "call" || last === "apply" || TRANSACTION_MODES.test(last)) b.call(path.slice(0, -1), node, ctx, headType(fn, ctx.scope));
-        else b.call(path, node, ctx, headType(fn, ctx.scope), path[0] === "?" ? originOf(fn, ctx.scope) : undefined);
+        else if (last === "call" || last === "apply" || TRANSACTION_MODES.test(last)) b.call(path.slice(0, -1), node, ctx, path[0] === "?" ? flowOf(field(unwrap(fn), "object"), ctx.scope) : undefined);
+        else b.call(path, node, ctx, path[0] === "?" ? flowOf(fn, ctx.scope) : undefined);
         return visitChildren(node, ctx);
       }
       case "object": {

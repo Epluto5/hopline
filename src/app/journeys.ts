@@ -7,6 +7,11 @@ export function affectedBy(id: string, view: ProjectView): Map<string, number> {
   return spread(id, (n) => (view.graph.in.get(n) ?? []).map((e) => e.from));
 }
 
+/** Everything that `id` runs, directly or through other functions. */
+export function leadsTo(id: string, view: ProjectView): Map<string, number> {
+  return spread(id, (n) => (view.graph.out.get(n) ?? []).map((e) => e.to));
+}
+
 function spread(id: string, next: (id: string) => string[]): Map<string, number> {
   const steps = new Map([[id, 0]]);
   // A map can grow while it is read, and keeps its order.
@@ -104,9 +109,10 @@ export function planTour(view: ProjectView): TourStop[] {
   const filesOf = (ids: string[]) => new Set(ids.map((n) => get(n).file)).size;
 
   const working = [...defs].filter((id) => setsOff(id).length);
-  const unused = working.filter((id) => !setOffBy(id).length);
+  const isCommand = (id: string) => view.graph.commands.includes(id);
+  const unused = working.filter((id) => !setOffBy(id).length || isCommand(id));
   /** Python calls `__init_subclass__` and the like by itself, so they say little about where the work starts. */
-  const likely = (id: string) => (get(id).doc ? 1.3 : 1) * (view.graph.mains.includes(get(id).file) ? 2 : 1) * (isFile(id) && !START_NAME.test(get(id).name) ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
+  const likely = (id: string) => (isCommand(id) ? 4 : 1) * (get(id).doc ? 1.3 : 1) * (view.graph.mains.includes(get(id).file) ? 2 : 1) * (isFile(id) && !START_NAME.test(get(id).name) ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
   /** Of two entry files, the one nearer the top is usually the main one. */
   const depth = (id: string) => 0.8 ** get(id).file.split("/").length;
   const starts = (unused.length ? unused : working)

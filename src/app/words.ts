@@ -30,6 +30,9 @@ export interface Words {
   source: string;
   impact: string;
   busiest: string;
+  /** Where the program uses files, the internet and so on. */
+  outside: string;
+  outsideHint: string;
   legendFocus: string;
   legendFiles: string;
   legendLikely: string;
@@ -65,6 +68,8 @@ export const WORDS: Record<Level, Words> = {
     source: "The code itself",
     impact: "If someone changes this",
     busiest: "Most used pieces",
+    outside: "Where it meets the outside world",
+    outsideHint: "We recognise the common ways to do this. Less common ones may be missing.",
     legendFocus: "Arrows point from a piece to the ones that help it.",
     legendFiles: "Each box is a file. Files higher up use the ones below. Point at a file to see all its links.",
     legendLikely: "Dashed lines are good guesses.",
@@ -98,6 +103,8 @@ export const WORDS: Record<Level, Words> = {
     source: "Source code",
     impact: "If you change this",
     busiest: "Most called functions",
+    outside: "What it reaches outside the program",
+    outsideHint: "Based on well-known functions and libraries. Others may be missing.",
     legendFocus: "Arrows point from caller to callee.",
     legendFiles: "Calls run downward. Only the strongest links are drawn. Point at a file to see the rest.",
     legendLikely: "Dashed lines are likely, not certain.",
@@ -131,6 +138,8 @@ export const WORDS: Record<Level, Words> = {
     source: "Source",
     impact: "Blast radius",
     busiest: "Highest fan-in",
+    outside: "Side effects",
+    outsideHint: "Matched by well-known APIs, not exhaustive.",
     legendFocus: "Caller → callee.",
     legendFiles: "Layered by dependency, strongest edges only. Hover a file for all its edges.",
     legendLikely: "Dashed: inferred by method name.",

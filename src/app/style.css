@@ -306,6 +306,12 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .tour-line button:hover { background: #fff; }
 .tour-line button[aria-current] { background: #fff; scale: 1.25; }
 
+.outside details { border-radius: 10px; }
+.details .outside summary { display: flex; justify-content: space-between; align-items: baseline; padding: 8px 10px; border-radius: 10px; font: inherit; font-weight: 600; list-style: none; }
+.outside summary::-webkit-details-marker { display: none; }
+.outside summary:hover { background: var(--hover); }
+.outside summary .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 10px 2px 2px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.outside details[open] > summary .name::before { transform: rotate(45deg) translate(-2px, -2px); }
 .missed, .source { margin-top: 24px; padding: 0 14px; }
 .details summary { cursor: pointer; }
 .missed .note { padding: 2px 10px 6px; }

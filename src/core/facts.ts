@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter";
+import { messageOf, nameOf, readCondition, readResult } from "./meaning";
 import type { Facts, Param, Step } from "./model";
 
 type Language = "python" | "javascript";
@@ -38,8 +39,8 @@ export function cleanDoc(raw: string): string | undefined {
   return /[a-z]{2}/i.test(doc) ? doc : undefined;
 }
 
-/** The comment right above a definition. */
-function commentAbove(node: Node): string | undefined {
+/** The comment right above a definition, as written. */
+export function commentAbove(node: Node): string {
   let anchor = node;
   while (anchor.parent && /^(export_statement|lexical_declaration|variable_declaration|expression_statement)$/.test(anchor.parent.type)) {
     anchor = anchor.parent;
@@ -54,7 +55,7 @@ function commentAbove(node: Node): string | undefined {
     row = c.startPosition.row;
     if (c.text.startsWith("/*")) break;
   }
-  return found.length ? cleanDoc(found.join("\n").replace(COMMENT_MARKS, "")) : undefined;
+  return found.join("\n");
 }
 
 function docstring(body: Node | null): string | undefined {
@@ -65,7 +66,7 @@ function docstring(body: Node | null): string | undefined {
 }
 
 export function docOf(node: Node, body: Node | null, language: Language): string | undefined {
-  return language === "python" ? docstring(body) : commentAbove(node);
+  return language === "python" ? docstring(body) : cleanDoc(commentAbove(node).replace(COMMENT_MARKS, ""));
 }
 
 /** What a whole file says about itself at the top. */
@@ -81,13 +82,15 @@ export function fileDoc(root: Node, language: Language): string | undefined {
 function readParam(node: Node): Param | null {
   const child = (name: string) => node.childForFieldName(name);
   if (/^(comment|keyword_separator|positional_separator|this)$/.test(node.type)) return null;
-  const inner = child("name") ?? child("pattern") ?? child("left") ?? node.namedChildren[0] ?? node;
+  const inner = /^(object|array)_pattern$/.test(node.type) ? node : child("name") ?? child("pattern") ?? child("left") ?? node.namedChildren[0] ?? node;
   const text = (inner.type === "identifier" || node.namedChildCount ? inner : node).text;
   const isRest = /^(\*|\.\.\.)/.test(node.text);
   const destructured = /^[[{]/.test(text);
   const type = child("type")?.text.replace(/^:\s*/, "");
   const fallback = child("value") ?? child("right");
+  const parts = destructured ? inner.namedChildren.map((n) => (n.childForFieldName("key") ?? n.childForFieldName("left") ?? n).text).filter((n) => /^[\w$]+$/.test(n)) : [];
   return {
+    ...(parts.length && { parts }),
     name: destructured ? "options" : text.replace(/^(\*+|\.{3})/, ""),
     ...(type && { type: oneLine(type) }),
     ...(fallback && { fallback: oneLine(fallback.text) }),
@@ -104,7 +107,44 @@ function names(node: Node | null): string[] {
   return [];
 }
 
-const simple = (node: Node | null) => (node && /^[\w.$]{1,40}(\(\))?$/.test(node.text) ? node.text : undefined);
+/** What a loop goes through: `rows` in `enumerate(rows)`, `rows.items()` and `Object.entries(rows)`. */
+function sequence(node: Node | null): string | undefined {
+  if (!node) return undefined;
+  const name = nameOf(node);
+  if (name || !/^call/.test(node.type)) return name;
+  const callee = node.childForFieldName("function")!;
+  const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+  if (/^(enumerate|reversed|sorted|list|set|tuple|Object\.(entries|keys|values))$/.test(callee.text)) return sequence(args[0]);
+  const [, owner] = callee.text.match(/^([\w.$]{1,40})\.(items|keys|values|entries)$/) ?? [];
+  return owner ?? (args.length ? undefined : nameOf(callee));
+}
+
+/** `items.forEach(...)` and `items.map(...)` are loops too. */
+function loopCall(node: Node): string | undefined {
+  if (node.type === "await_expression") node = node.namedChildren[0];
+  if (node?.type !== "call_expression") return undefined;
+  const callee = node.childForFieldName("function")!;
+  return callee.type === "member_expression" && callee.childForFieldName("property")!.text === "forEach" ? sequence(callee.childForFieldName("object")) : undefined;
+}
+
+const PLAIN = /^(none|null|undefined|true|false|integer|float|number|string)$/;
+const isPlain = (node: Node | null) => !!node && (PLAIN.test(node.type) || (/^(list|dictionary|array|object)$/.test(node.type) && !node.namedChildCount));
+
+/** Whether a block always ends with `return` or an error. */
+function surely(body: Node): boolean {
+  const last = /block/.test(body.type) ? body.namedChildren.filter((n) => n.type !== "comment").pop() : body;
+  return !!last && /^(return|raise|throw)_statement$/.test(last.type);
+}
+
+function find(node: Node, types: RegExp): Node | undefined {
+  if (types.test(node.type)) return node;
+  for (const child of node.namedChildren) {
+    const hit = NESTED.has(child.type) ? undefined : find(child, types);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 
 function contains(node: Node, types: RegExp): boolean {
   if (types.test(node.type)) return true;
@@ -127,16 +167,23 @@ function readStep(raw: Node): Step | null {
       return null;
     case "if_statement": {
       const body = field("consequence");
-      const ends = body && contains(body, /^(raise_statement|throw_statement)$/) ? "error"
-        : body && contains(body, /^return_statement$/) ? "return" : undefined;
-      return { kind: "check", ...at, ...(ends && { ends }) };
+      const error = body && find(body, /^(raise_statement|throw_statement)$/);
+      const ends = error ? "error" : body && contains(body, /^return_statement$/) ? "return" : undefined;
+      const condition = field("condition");
+      const asks = readCondition(condition);
+      const test = condition ? oneLine(condition.text).replace(/^\((.*)\)$/, "$1") : "";
+      const message = error && messageOf(error);
+      return {
+        kind: "check", ...at, ...(ends && { ends }), ...(ends && surely(body!) && { surely: true }), ...(asks && { asks }),
+        ...(test && test.length <= 60 && { test }), ...(message && { message }), ...(field("alternative") && { otherwise: true }),
+      };
     }
     case "switch_statement":
     case "match_statement":
       return { kind: "choose", ...at };
     case "for_statement":
     case "for_in_statement": {
-      const over = simple(field("right"));
+      const over = sequence(field("right"));
       return { kind: "repeat", ...at, ...(over && { subject: [over] }) };
     }
     case "while_statement":
@@ -146,11 +193,17 @@ function readStep(raw: Node): Step | null {
       return { kind: "attempt", ...at };
     case "with_statement":
       return { kind: "borrow", ...at };
-    case "return_statement":
-      return { kind: "return", ...at, ...(node.namedChildCount === 0 && { empty: true }) };
+    case "return_statement": {
+      const name = nameOf(node.namedChildren[0] ?? null);
+      const said = name && !/^(None|null|undefined|true|false|True|False|self|this)$/.test(name) ? name : undefined;
+      const gives = node.namedChildCount ? readResult([node.namedChildren[0]], new Map()) : undefined;
+      return { kind: "return", ...at, ...(node.namedChildCount === 0 && { empty: true }), ...(said ? { subject: [said] } : gives && { gives }) };
+    }
     case "raise_statement":
-    case "throw_statement":
-      return { kind: "fail", ...at };
+    case "throw_statement": {
+      const message = messageOf(node);
+      return { kind: "fail", ...at, ...(message && { message }) };
+    }
     case "yield":
       return { kind: "yield", ...at };
     case "function_definition":
@@ -165,15 +218,18 @@ function readStep(raw: Node): Step | null {
     case "augmented_assignment":
     case "assignment_expression":
     case "augmented_assignment_expression":
-      return { kind: "set", ...at, subject: names(field("left")) };
+      return { kind: "set", ...at, subject: names(field("left")), ...(isPlain(field("right")) && { plain: true }) };
     case "lexical_declaration":
     case "variable_declaration": {
       const parts = node.namedChildren.filter((n) => n.type === "variable_declarator");
       const isFunction = parts.every((n) => /function/.test(n.childForFieldName("value")?.type ?? ""));
-      return { kind: isFunction ? "define" : "set", ...at, subject: parts.flatMap((n) => names(n.childForFieldName("name"))) };
+      const plain = parts.length > 0 && parts.every((n) => isPlain(n.childForFieldName("value")));
+      return { kind: isFunction ? "define" : "set", ...at, subject: parts.flatMap((n) => names(n.childForFieldName("name"))), ...(plain && { plain }) };
     }
-    default:
-      return { kind: "do", ...at };
+    default: {
+      const over = loopCall(node);
+      return over ? { kind: "repeat", ...at, subject: [over] } : { kind: "do", ...at };
+    }
   }
 }
 
@@ -194,6 +250,11 @@ export function readFunction(node: Node, fn: Node, language: Language): Facts {
   if (returns) facts.returns = oneLine(returns);
   if (!body) return facts;
 
+  const returned: Node[] = [];
+  const assigned = new Map<string, Node[]>();
+  const assign = (name: Node | null, value: Node | null) => {
+    if (name?.type === "identifier" && value) assigned.set(name.text, [...(assigned.get(name.text) ?? []), value]);
+  };
   const count = (n: Node) => {
     if (NESTED.has(n.type)) return;
     if (LOOPS.has(n.type)) facts.loops++;
@@ -202,7 +263,12 @@ export function readFunction(node: Node, fn: Node, language: Language): Facts {
     if (LOOPS.has(n.type) || BRANCHES.has(n.type) || n.type === "except_clause" || n.type === "catch_clause"
       || n.type === "boolean_operator" || (n.type === "binary_expression" && /^(&&|\|\||\?\?)$/.test(operator ?? ""))) facts.complexity++;
     if (n.type === "yield" || n.type === "yield_expression") facts.isGenerator = true;
-    if (n.type === "return_statement" && n.namedChildCount) facts.returnsValue = true;
+    if (n.type === "return_statement" && n.namedChildCount) {
+      facts.returnsValue = true;
+      returned.push(n.namedChildren[0]);
+    }
+    if (n.type === "variable_declarator") assign(n.childForFieldName("name"), n.childForFieldName("value"));
+    if (/^(assignment|augmented_assignment|assignment_expression)$/.test(n.type)) assign(n.childForFieldName("left"), n.childForFieldName("right"));
     if (n.type === "raise_statement" || n.type === "throw_statement") {
       const name = n.namedChildren[0]?.text.match(/^(?:new\s+)?([A-Za-z_][\w.]*)/)?.[1];
       if (name && /^[A-Z]|\.[A-Z]/.test(name) && !facts.raises.includes(name)) facts.raises.push(name);
@@ -212,11 +278,14 @@ export function readFunction(node: Node, fn: Node, language: Language): Facts {
   if (NESTED.has(body.type)) {
     // `const f = () => () => ...` only returns the inner function.
     facts.steps = [{ kind: "return", ...lines(body) }];
+    facts.gives = { kind: "function" };
     return facts;
   }
   count(body);
-  facts.steps = body.type === "block" || body.type === "statement_block"
-    ? body.namedChildren.map(readStep).filter((s) => s !== null)
-    : [{ kind: "return", ...lines(body) }];
+  const isBlock = body.type === "block" || body.type === "statement_block";
+  facts.steps = isBlock ? body.namedChildren.map(readStep).filter((s) => s !== null) : [{ kind: "return", ...lines(body) }];
+  const gives = readResult(isBlock ? returned : [body], assigned);
+  if (gives) facts.gives = gives;
+  if (gives && !isBlock) facts.steps[0].gives = gives;
   return facts;
 }

@@ -74,6 +74,25 @@ interface Package {
   /** `"imports"`: names that start with `#`, for use inside the package. */
   imports: Shortcut[];
   main: string[];
+  bin: string[];
+}
+
+/** A function that a Python project offers as a command: `flask = "flask.cli:main"`. */
+interface Command {
+  /** The settings file that says so. */
+  from: string;
+  module: string;
+  name: string;
+}
+
+/** Finds the commands in `pyproject.toml`, `setup.cfg` or `setup.py`. All three write them as `name = module:function`. */
+function commandsIn(path: string, text: string): Command[] {
+  const start = text.search(path.endsWith(".toml") ? /^\[(project|tool\.poetry)\.(gui-)?scripts\]/m : /\b(console|gui)_scripts\b/);
+  if (start < 0) return [];
+  const rest = text.slice(start);
+  // The list ends where the next section starts.
+  const end = path.endsWith(".py") ? rest.search(/\]/) : rest.slice(1).search(/^\[/m) + 1;
+  return [...rest.slice(0, end > 0 ? end : undefined).matchAll(/=\s*["']?([A-Za-z_][\w.]*):([A-Za-z_][\w.]*)/g)].map(([, module, name]) => ({ from: path, module, name }));
 }
 
 interface PathConfig {
@@ -92,10 +111,14 @@ export class ModuleFinder {
 
   private readonly packages: Package[] = [];
   private readonly configs: PathConfig[] = [];
+  private readonly scripts: Command[] = [];
 
   constructor(paths: Iterable<string>, configs: SourceFile[] = []) {
     this.files = new Set(paths);
-    for (const { path, text } of configs) this.addConfig(dirname(path), path, readJson(text));
+    for (const { path, text } of configs) {
+      if (path.endsWith(".json")) this.addConfig(dirname(path), path, readJson(text));
+      else this.scripts.push(...commandsIn(path, text));
+    }
     // Closest to the file first, then the longest name.
     this.packages.sort((a, b) => b.name.length - a.name.length);
     this.configs.sort((a, b) => b.dir.length - a.dir.length);
@@ -125,6 +148,7 @@ export class ModuleFinder {
       exports: shortcuts(isMap ? exports as Record<string, unknown> : { ".": exports }),
       imports: shortcuts((imports ?? {}) as Record<string, unknown>),
       main: [json.source, json.module, json.main, json.types].filter((v) => typeof v === "string"),
+      bin: targetsIn(json.bin),
     });
   }
 
@@ -191,6 +215,15 @@ export class ModuleFinder {
   /** The files that packages in this project name as their way in. */
   mains(): string[] {
     return this.packages.map((p) => this.inPackage(p, [...expand(p.exports, "."), ...p.main])).filter((path) => path !== null);
+  }
+
+  /** What starts when someone uses this project from a terminal: a file, or a function in it. */
+  commands(): { file: string; name?: string }[] {
+    const found = [
+      ...this.packages.map((p) => ({ file: this.inPackage(p, p.bin) })),
+      ...this.scripts.map(({ from, module, name }) => ({ file: this.findPython(from, module), name })),
+    ];
+    return found.filter((c): c is { file: string; name?: string } => c.file !== null);
   }
 
   private firstOf(options: string[]): string | null {

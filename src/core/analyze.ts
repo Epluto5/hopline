@@ -1,6 +1,8 @@
 import { Language, Parser } from "web-tree-sitter";
+import { FileBuilder } from "./builder";
 import { parseJavaScript } from "./javascript";
 import { isConfigFile, languageFor, type LanguageId } from "./languages";
+import { settleTouches } from "./meaning";
 import type { CodeGraph, ParsedFile } from "./model";
 import { parsePython } from "./python";
 import { buildGraph } from "./resolve";
@@ -41,8 +43,18 @@ export class Analyzer {
     const tree = (await this.parser(language)).parse(file.text);
     if (!tree) return null;
     try {
-      const walk = language === "python" ? parsePython : parseJavaScript;
-      return walk(file.path, tree.rootNode);
+      const isPython = language === "python";
+      const walk = isPython ? parsePython : parseJavaScript;
+      let parsed: ParsedFile;
+      try {
+        parsed = walk(file.path, tree.rootNode);
+      } catch {
+        // One file with code that we don't know how to read shouldn't keep the rest from opening.
+        parsed = new FileBuilder(file.path, tree.rootNode, isPython ? "python" : "javascript").file;
+        parsed.hasSyntaxErrors = true;
+      }
+      settleTouches(parsed, isPython ? "python" : "javascript");
+      return parsed;
     } finally {
       tree.delete();
     }
