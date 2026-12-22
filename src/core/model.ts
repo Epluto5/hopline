@@ -12,6 +12,8 @@ export interface Def {
   startLine: number;
   endLine: number;
   cls?: ClassInfo;
+  /** Runs when it is read, without parentheses. */
+  isProperty?: boolean;
   /** For functions and methods. */
   facts?: Facts;
   /** The author's own description, from a docstring or comment. */
@@ -78,11 +80,16 @@ export interface ImportRef {
   imported: string;
 }
 
+/** A function in an object, or the name of one that is defined elsewhere. */
+export type Member = Def | TypeRef;
+
 export type Binding =
   | { t: "def"; def: Def }
   | { t: "import"; ref: ImportRef }
   | { t: "self"; cls: Def }
-  | { t: "object"; members: Map<string, Def> }
+  | { t: "object"; members: Map<string, Member> }
+  /** Another name for something: `const save = api.save`. */
+  | { t: "ref"; ref: TypeRef }
   | { t: "local"; type?: TypeRef };
 
 export interface Scope {
@@ -101,6 +108,8 @@ export interface Call {
   headType?: TypeRef;
   scope: Scope;
   line: number;
+  /** The function is not called here, but handed over to be called later: `button.onclick = save`. */
+  handoff?: boolean;
 }
 
 export interface ParsedFile {
@@ -120,6 +129,8 @@ export interface Edge {
   to: string;
   /** False when the link rests only on a method name that is unique in the project. */
   certain: boolean;
+  /** True when the caller only hands the function over, as a callback, and never calls it itself. */
+  handoff: boolean;
   lines: number[];
 }
 

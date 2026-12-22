@@ -4,33 +4,30 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="See what each part of a program does and what uses it, explained at your level." />
-    <title>Whocalls</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'%3E%3Crect width='34' height='34' rx='8' fill='%23111'/%3E%3Cg fill='none' stroke-width='5'%3E%3Cpath d='M0 8h4c9 0 8 9 17 9' stroke='%23e0282e'/%3E%3Cpath d='M0 26h4c9 0 8-9 17-9' stroke='%23ffcb05'/%3E%3C/g%3E%3Ccircle cx='22' cy='17' r='6' fill='%23111' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E" />
+    <title>Hopline</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 52 52'%3E%3Crect width='52' height='52' rx='13' fill='%230f3d36'/%3E%3Cg transform='translate(7 6)' fill='none' stroke='%23d3f26a' stroke-width='6.5' stroke-linecap='round'%3E%3Cpath d='M9 4v32M9 27C9 12 29 10 29 25'/%3E%3Ccircle cx='29' cy='30' r='5.5' fill='%230f3d36' stroke='%23fff' stroke-width='5'/%3E%3C/g%3E%3C/svg%3E" />
   </head>
   <body>
-    <header class="bar">
-      <h1>
-        <svg viewBox="0 0 44 28" width="44" height="28" aria-hidden="true">
-          <path d="M0 5h9c10 0 10 9 20 9" class="line-0" />
-          <path d="M0 23h9c10 0 10-9 20-9" class="line-5" />
-          <circle cx="33" cy="14" r="8" />
-        </svg>
-        Whocalls
-      </h1>
-      <div class="finder">
-        <input id="search" type="search" role="combobox" aria-expanded="false" aria-controls="results" autocomplete="off" spellcheck="false" />
-        <kbd aria-hidden="true">/</kbd>
-        <div id="results" class="results" hidden></div>
-      </div>
-      <fieldset id="level" class="levels" aria-label="Explain at this level"></fieldset>
-      <button id="open" class="primary">Open project</button>
-    </header>
     <p id="status" class="status" role="status" hidden></p>
     <main>
-      <nav class="sidebar" aria-label="Files">
-        <div class="sidebar-top">
-          <button id="overview"></button>
-          <label class="pill"><input id="tests" type="checkbox" /><span id="tests-label"></span></label>
+      <div class="side side-top">
+        <h1><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M9 4v32M9 27C9 12 29 10 29 25" /><circle cx="29" cy="30" r="5.5" /></svg>Hopline</h1>
+        <div class="finder">
+          <input id="search" type="search" role="combobox" aria-expanded="false" aria-controls="results" autocomplete="off" spellcheck="false" />
+          <kbd aria-hidden="true">/</kbd>
+          <div id="results" class="results" hidden></div>
+        </div>
+        <nav class="views" aria-label="Views">
+          <button id="overview"><svg viewBox="0 0 20 20"><path d="M3 4h5v4H3zM12 12h5v4h-5zM5.500 8v4.500q0 1.500 1.500 1.500h5" /></svg><span></span></button>
+          <button id="tour"><svg viewBox="0 0 20 20"><path d="M5 17V3l10 3.500L5 10" /></svg><span></span></button>
+          <button id="route"><svg viewBox="0 0 20 20"><circle cx="5" cy="15" r="2.250" /><circle cx="15" cy="5" r="2.250" /><path d="M7.500 15H11a2.500 2.500 0 0 0 0-5H9a2.500 2.500 0 0 1 0-5h3.500" /></svg><span></span></button>
+        </nav>
+        <button id="open" class="primary">Open a project</button>
+      </div>
+      <nav class="side side-files" aria-label="Files">
+        <div class="files-head">
+          <h2>Files</h2>
+          <label class="switch"><input id="tests" type="checkbox" /><span id="tests-label"></span></label>
         </div>
         <div id="list" class="list"></div>
       </nav>
@@ -52,12 +49,15 @@
           </div>
         </div>
       </section>
-      <aside id="details" class="details" aria-label="Details"></aside>
+      <aside id="story" class="story" aria-label="Explanation">
+        <fieldset id="level" class="levels" aria-label="Explain it for"></fieldset>
+        <div id="details" class="details"></div>
+      </aside>
     </main>
 
     <dialog id="start" aria-labelledby="start-title">
-      <button id="start-close" class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
-      <h2 id="start-title" tabindex="-1" autofocus>See what each part of a program does, and what uses it</h2>
+      <div class="start-head"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M9 4v32M9 27C9 12 29 10 29 25" /><circle cx="29" cy="30" r="5.5" /></svg>      <button id="start-close" class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
+      <h2 id="start-title" tabindex="-1" autofocus>See what each part of a program does, and what uses it</h2></div>
       <fieldset id="start-level" class="level-cards"><legend>How should we explain it?</legend></fieldset>
       <h3>What do you want to look at?</h3>
       <div class="choices">

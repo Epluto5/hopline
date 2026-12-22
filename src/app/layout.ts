@@ -1,4 +1,5 @@
 import type { Def, Edge } from "../core/model";
+import { affectedBy } from "./journeys";
 import type { ProjectView } from "./state";
 
 export type Point = [x: number, y: number];
@@ -9,6 +10,8 @@ export interface Box {
   kind: "focus" | "near" | "far" | "file" | "more";
   title: string;
   subtitle?: string;
+  /** On the map of what a change affects: the changed file, the affected ones, and the rest. */
+  light?: "source" | "lit" | "dim";
   /** For "more" boxes: the column that a click expands. */
   column: number;
   /** Center and size. */
@@ -29,6 +32,10 @@ export interface Link {
   /** "main" lines are thick and colored, "quiet" ones thin and gray until traced. */
   style: "main" | "quiet";
   certain: boolean;
+  /** Handed over to be called later. */
+  handoff?: boolean;
+  /** Always shown, even when quiet. */
+  lit?: boolean;
   /** Corners of the route, from the caller to the callee. */
   points: Point[];
 }
@@ -143,7 +150,7 @@ export function focusLayout(view: ProjectView, id: string, options: FocusOptions
     const text = Math.max(measure(label, kind === "focus" ? "focus" : "title"), measure(subtitle, "subtitle"));
     return {
       id: def.id, file: def.file, kind, title: label, subtitle, column, x: 0, y: 0,
-      w: text + (kind === "focus" ? 48 : 46), h: kind === "focus" ? 68 : 44,
+      w: text + (kind === "focus" ? 56 : 32), h: kind === "focus" ? 74 : 46,
     };
   };
   const byColumn = new Map([...columns].map(([column, { ids, hidden }]) => {
@@ -164,7 +171,7 @@ export function focusLayout(view: ProjectView, id: string, options: FocusOptions
 
   const links: Link[] = [];
   const link = (e: Edge, extra: Pick<Link, "net" | "style" | "points">, file: string) =>
-    links.push({ id: `${e.from}\n${e.to}`, from: e.from, to: e.to, certain: e.certain, file, ...extra });
+    links.push({ id: `${e.from}\n${e.to}`, from: e.from, to: e.to, certain: e.certain, handoff: e.handoff, file, ...extra });
 
   if (narrow) {
     const rail = 24;
@@ -325,16 +332,34 @@ interface FilesOptions {
   limit: number;
   width: number;
   measure: Measure;
+  /** Light up what a change to this function could affect. */
+  changed?: string;
+}
+
+/** What a change affects, by file: how many functions, and the links that it travels along. */
+function impactByFile(view: ProjectView, id: string) {
+  const { defs, edges } = view.graph;
+  const affected = affectedBy(id, view);
+  const source = defs.get(id)!.file;
+  const counts = new Map([[source, 0]]);
+  const reached = (n: string) => n === id || affected.has(n);
+  for (const n of affected.keys()) {
+    const def = defs.get(n)!;
+    if (view.shows(def)) counts.set(def.file, (counts.get(def.file) ?? 0) + 1);
+  }
+  const links = new Set(edges.filter((e) => reached(e.from) && reached(e.to)).map((e) => `${defs.get(e.from)!.file}\n${defs.get(e.to)!.file}`));
+  return { source, counts, links };
 }
 
 /** All files, with calls running from the top to the bottom. */
-export function overviewLayout(view: ProjectView, { limit, width, measure }: FilesOptions): Layout & { total: number } {
-  const { files, total, links: found } = view.fileLinks(limit);
+export function overviewLayout(view: ProjectView, { limit, width, measure, changed }: FilesOptions): Layout & { total: number } {
+  const impact = changed ? impactByFile(view, changed) : null;
+  const { files, total, links: found } = view.fileLinks(limit, impact ? [...impact.counts.keys()] : []);
   const calls = [...found.values()];
   const order = new Map(forwardOrder(files, calls).map((f, i) => [f, i]));
   // A call that closes a cycle runs upward. For placing files, only who is above whom matters.
   const pairs = calls.map((l) => (order.get(l.from)! < order.get(l.to)! ? { top: l.from, bottom: l.to, call: l } : { top: l.to, bottom: l.from, call: l }));
-  const strong = new Set([...calls].sort((a, b) => b.calls - a.calls).slice(0, Math.ceil(files.length * 1.5)));
+  const strong = impact ? new Set(calls.filter((l) => impact.links.has(`${l.from}\n${l.to}`))) : new Set([...calls].sort((a, b) => b.calls - a.calls).slice(0, Math.ceil(files.length * 1.5)));
 
   const layer = new Map<string, number>();
   for (const file of order.keys()) {
@@ -347,8 +372,10 @@ export function overviewLayout(view: ProjectView, { limit, width, measure }: Fil
   }
 
   const boxes = new Map(files.map((file): [string, Box] => {
-    const title = shorten(view.labelOf(file), 30);
-    return [file, { id: file, file, kind: "file", title, column: 0, x: 0, y: 0, w: measure(title, "title") + 42, h: 36 }];
+    const count = impact?.counts.get(file);
+    const title = `${shorten(view.labelOf(file), 30)}${count ? ` · ${count}` : ""}`;
+    const light = !impact ? undefined : file === impact.source ? "source" : count ? "lit" : "dim";
+    return [file, { light, id: file, file, kind: "file", title, column: 0, x: 0, y: 0, w: measure(title, "title") + 32, h: 36 }];
   }));
   const layers: Box[][] = [];
   for (const [file, b] of boxes) (layers[layer.get(file)!] ??= []).push(b);
@@ -483,7 +510,7 @@ export function overviewLayout(view: ProjectView, { limit, width, measure }: Fil
       }
       points.push([x, box.y - 18]);
       links.push({
-        id: `${call.from}\n${call.to}`, from: call.from, to: call.to, net: key, file: net.file, style: net.style, certain: true,
+        id: `${call.from}\n${call.to}`, from: call.from, to: call.to, net: key, file: net.file, style: net.style, certain: true, lit: !!impact && strong.has(call),
         points: up ? points.reverse() : points,
       });
     }
@@ -492,6 +519,66 @@ export function overviewLayout(view: ProjectView, { limit, width, measure }: Fil
   const drawn = (file: string) => calls.filter((l) => l.from === file && strong.has(l)).reduce((sum, l) => sum + l.calls, 0);
   const important = [...files].sort((a, b) => drawn(b) - drawn(a));
   return { boxes: [...boxes.values()], links, files: important, total };
+}
+
+interface RouteOptions {
+  width: number;
+  title: (def: Def) => string;
+  measure: Measure;
+  narrow: boolean;
+}
+
+/** One line from stop to stop. It turns back at the edge, as a road down a hill does. */
+export function routeLayout(view: ProjectView, route: Edge[], { width, title, measure, narrow }: RouteOptions): Layout {
+  const ids = [route[0].from, ...route.map((e) => e.to)];
+  const boxes = ids.map((id, i): Box => {
+    const def = view.graph.defs.get(id)!;
+    const isEnd = i === 0 || i === ids.length - 1;
+    const label = shorten(title(def), 28);
+    const subtitle = shorten(view.labelOf(def.file), 30);
+    return {
+      id, file: def.file, kind: isEnd ? "focus" : "near", title: label, subtitle, column: 0, x: 0, y: 0,
+      w: Math.max(measure(label, isEnd ? "focus" : "title"), measure(subtitle, "subtitle")) + (isEnd ? 56 : 32), h: isEnd ? 74 : 46,
+    };
+  });
+  const GAP = 72;
+  const ROW = narrow ? 100 : 130;
+  const rowOf: number[] = [];
+  let side = 1;
+  let row = 0;
+  // The edge that the next station starts from, in the direction of travel.
+  let edge = 0;
+  let used = 0;
+  boxes.forEach((b, i) => {
+    if (i && (narrow || used + GAP + b.w > width)) {
+      row++;
+      side = -side;
+      used = 0; // The new row starts below the end of the last one.
+    } else if (i) {
+      edge += side * GAP;
+      used += GAP;
+    }
+    b.x = narrow ? 0 : edge + (side * b.w) / 2;
+    b.y = row * ROW;
+    edge += side * b.w;
+    used += b.w;
+    rowOf.push(row);
+  });
+  const links = route.map((e, i): Link => {
+    const [a, b] = [boxes[i], boxes[i + 1]];
+    const direction = rowOf[i] % 2 ? -1 : 1;
+    let points: Point[];
+    if (narrow) points = [[0, a.y + a.h / 2], [0, b.y - b.h / 2]];
+    else if (rowOf[i] === rowOf[i + 1]) points = [[a.x + (direction * a.w) / 2, a.y], [b.x - (direction * b.w) / 2, b.y]];
+    else {
+      const out = a.x + direction * (a.w / 2 + 36);
+      points = [[a.x + (direction * a.w) / 2, a.y], [out, a.y], [out, b.y], [b.x + (direction * b.w) / 2, b.y]];
+    }
+    return {
+      id: `${e.from}\n${e.to}`, from: e.from, to: e.to, net: `${i}`, file: b.file, style: "main", certain: e.certain, handoff: e.handoff, points,
+    };
+  });
+  return { boxes, links, files: [...new Set(boxes.map((b) => b.file))] };
 }
 
 /** An SVG path through `points`, with rounded corners. */

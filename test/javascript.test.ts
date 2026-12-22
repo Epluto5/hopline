@@ -107,3 +107,57 @@ test("does not link project code to look-alike helpers in tests", async () => {
   });
   expect(links(g)).toEqual(["test/b.js:g -> test/b.js:Fake.publish ?"]);
 });
+
+test("links functions that are handed over instead of called", async () => {
+  const g = await graphOf({
+    "a.tsx": [
+      "function save() {}",
+      "function load() {}",
+      "function pick() {}",
+      "class Box { go() {} wire() { on(this.go); later(this.go.bind(this)); } }",
+      "function setup(button: any, name: string) { button.onclick = save; on('x', load, name); return pick; }",
+      "function View() { return <a onClick={save}>{name}</a>; }",
+      "function both() { on(save); save(); }",
+      "function now() { save.call(null); }",
+    ].join("\n"),
+    "b.js": "function one() {}\nmodule.exports = { one };\n",
+  });
+  const shown = links(g);
+  expect(shown).toEqual([
+    "a.tsx:Box.wire -> a.tsx:Box.go", "a.tsx:View -> a.tsx:save", "a.tsx:both -> a.tsx:save", "a.tsx:now -> a.tsx:save",
+    "a.tsx:setup -> a.tsx:load", "a.tsx:setup -> a.tsx:pick", "a.tsx:setup -> a.tsx:save",
+  ]);
+  const calls = g.edges.filter((e) => !e.handoff).map((e) => g.defs.get(e.from)!.name);
+  expect(calls.sort()).toEqual(["both", "now"]);
+});
+
+test("follows other names for a function, and objects that list functions", async () => {
+  const g = await graphOf({
+    "a.js": "function save() {}\nfunction load() {}\nconst api = { load, put: save };\nconst store = api.put;\nfunction f() { api.load(); store(); }\n",
+  });
+  expect(g.edges.filter((e) => !e.handoff).map((e) => g.defs.get(e.to)!.name).sort()).toEqual(["load", "save"]);
+});
+
+test("follows tsconfig paths and packages in the same repository", async () => {
+  const g = await graphOf({
+    "tsconfig.json": '{ "compilerOptions": { "baseUrl": ".", /* note */ "paths": { "#ui/*": ["web/ui/*"], "http": ["web/http//x.ts"], }, }, }',
+    "web/ui/box.ts": "export function box() {}\n",
+    "packages/core/package.json": '{ "name": "@me/core", "exports": { ".": { "import": "./dist/index.mjs" }, "./*": "./dist/*.js" }, "imports": { "#in/*": "./src/inner/*.js" } }',
+    "packages/core/src/index.ts": 'export { deep } from "#in/deep";\nexport function core() {}\n',
+    "packages/core/src/inner/deep.ts": "export function deep() {}\n",
+    "packages/core/src/extra.ts": "export function extra() {}\n",
+    "packages/app/main.ts": [
+      'import { box } from "#ui/box";',
+      'import { core, deep } from "@me/core";',
+      'import { extra } from "@me/core/extra";',
+      'import { other } from "@me/core-other";',
+      "function run() { box(); core(); deep(); extra(); other(); }",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual([
+    "packages/app/main.ts:run -> packages/core/src/extra.ts:extra",
+    "packages/app/main.ts:run -> packages/core/src/index.ts:core",
+    "packages/app/main.ts:run -> packages/core/src/inner/deep.ts:deep",
+    "packages/app/main.ts:run -> web/ui/box.ts:box",
+  ]);
+});

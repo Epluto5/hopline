@@ -1,9 +1,10 @@
 import { languageFor } from "../core/languages";
 import type { Def, Edge } from "../core/model";
 import { basename, h, plural } from "./dom";
-import { explain, originNote, titleOf } from "./explain";
+import { explain, originNote, type Explanation, reachOf, titleOf } from "./explain";
 import { highlight } from "./highlight";
-import type { ProjectView } from "./state";
+import { affectedBy, type TourStop } from "./journeys";
+import type { Mode, ProjectView } from "./state";
 import { WORDS, type Level } from "./words";
 
 const MAX_RESULTS = 100;
@@ -13,6 +14,8 @@ const MAX_SOURCE_LINES = 600;
 const MAX_STOPS = 8;
 
 type Select = (id: string | null) => void;
+/** Shows something else about a function than the stop itself. */
+type Show = (id: string | null, mode: Mode) => void;
 
 const dot = (view: ProjectView, file: string) => h("span", { className: `dot ${view.lineOf(file)}`, ariaHidden: "true" });
 const note = (text: string) => h("p", { className: "note" }, text);
@@ -28,7 +31,7 @@ function marked(text: string, query: string) {
   return at < 0 ? [text] : [text.slice(0, at), h("mark", {}, text.slice(at, at + query.length)), text.slice(at + query.length)];
 }
 
-export function renderResults(root: HTMLElement, view: ProjectView, query: string, level: Level, select: Select) {
+export function renderResults(root: HTMLElement, view: ProjectView, query: string, level: Level, select: (id: string) => void) {
   const results = view.search(query, MAX_RESULTS);
   root.replaceChildren(...results.map((def) => {
     const place = def.kind === "module" ? def.file : level === "beginner" ? `${def.qualname} in ${view.labelOf(def.file)}` : `${def.file}:${def.startLine}`;
@@ -70,19 +73,26 @@ export function renderFiles(root: HTMLElement, view: ProjectView, selected: stri
   if (files.length > MAX_FILES) root.append(note(`Showing ${MAX_FILES} of ${files.length} files. Search to find the rest.`));
 }
 
-/** One stop on the strip map: a caller or a callee. */
-function stop(view: ProjectView, edge: Edge, side: "in" | "out", level: Level, select: Select) {
-  const def = view.graph.defs.get(side === "in" ? edge.from : edge.to)!;
-  // For callers, the useful places are where the calls happen.
-  const lines = side === "in" ? edge.lines : [def.startLine];
-  const at = `:${lines.slice(0, 3).join(", ")}${lines.length > 3 ? ` +${lines.length - 3}` : ""}`;
+/** One stop on a strip map. `where` says what is useful to know about its place. */
+function stop(view: ProjectView, def: Def, where: string, level: Level, select: Select, edge?: Edge) {
+  const words = WORDS[level];
+  const likely = edge && !edge.certain;
+  const handoff = edge?.handoff;
   return h("button", {
-    className: `stop ${view.lineOf(def.file)}${edge.certain ? "" : " likely"}`, type: "button",
-    title: `${def.file}:${lines.join(", ")}`, onclick: () => select(def.id),
+    className: `stop ${view.lineOf(def.file)}${likely ? " likely" : ""}${handoff ? " handoff" : ""}`, type: "button",
+    title: `${def.file}:${def.startLine}`, onclick: () => select(def.id),
   },
     h("span", { className: "name" }, titleOf(def, level)),
-    h("span", { className: "where" }, `${view.labelOf(def.file)}${level === "beginner" ? "" : at}`,
-      !edge.certain && h("em", { title: WORDS[level].likelyHint }, WORDS[level].likely)));
+    h("span", { className: "where" }, where,
+      likely && h("em", { title: words.likelyHint }, words.likely), handoff && h("em", { title: words.handoffHint }, words.handoff)));
+}
+
+/** A caller or a callee. For callers, the useful places are where the calls happen. */
+function neighbor(view: ProjectView, edge: Edge, side: "in" | "out", level: Level, select: Select) {
+  const def = view.graph.defs.get(side === "in" ? edge.from : edge.to)!;
+  const lines = side === "in" ? edge.lines : [def.startLine];
+  const at = `:${lines.slice(0, 3).join(", ")}${lines.length > 3 ? ` +${lines.length - 3}` : ""}`;
+  return stop(view, def, `${view.labelOf(def.file)}${level === "beginner" ? "" : at}`, level, select, edge);
 }
 
 function strip(title: string, stops: HTMLElement[], ...notes: (Node | false)[]) {
@@ -134,12 +144,18 @@ function sourceView(def: Def, view: ProjectView, level: Level, select: Select): 
   return section;
 }
 
-function header(title: string, detail: (Node | string)[], line = "") {
-  return h("header", { className: `sign ${line}` }, h("h2", { tabIndex: -1 }, title), h("p", {}, ...detail));
+/** How much a change would touch, as three numbers. */
+const figures = ({ figures, note: text }: Explanation["impact"]) => [
+  h("dl", { className: "figures" }, ...figures.map(([n, label]) => h("div", { className: n ? "" : "zero" }, h("dd", {}, n.toLocaleString("en")), h("dt", {}, label)))),
+  text && note(text),
+];
+
+function header(title: string, detail: (Node | string)[]) {
+  return h("header", { className: "sign" }, h("h2", { tabIndex: -1 }, title), h("p", {}, ...detail));
 }
 
 /** Fills the side panel with everything there is to know about the chosen function. */
-export function renderDetails(root: HTMLElement, view: ProjectView, id: string, level: Level, select: Select) {
+export function renderDetails(root: HTMLElement, view: ProjectView, id: string, level: Level, select: Select, show: Show) {
   const def = view.graph.defs.get(id)!;
   const words = WORDS[level];
   const isFile = def.kind === "module";
@@ -149,7 +165,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   const about = explain(def, view, level);
   const source = sourceView(def, view, level, select);
 
-  const show = (line: number, endLine: number) => {
+  const showLines = (line: number, endLine: number) => {
     source.open = true;
     for (const row of source.querySelectorAll<HTMLElement>(".code-line")) {
       const n = Number(row.id.slice(1));
@@ -159,11 +175,12 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   };
   const missed = new Map<string, number>();
   for (const { name, line } of view.graph.unplaced.get(id) ?? []) if (!missed.has(name)) missed.set(name, line);
+  const { direct, indirect } = reachOf(def, view);
   const origin = originNote(about.origin, def, level);
 
   root.replaceChildren(...[
     header(titleOf(def, level), isFile ? [def.file]
-      : level === "beginner" ? [h("code", {}, def.qualname), ` in ${view.labelOf(def.file)}`] : [`${def.file}:${def.startLine}`], view.lineOf(def.file)),
+      : level === "beginner" ? [h("code", {}, def.qualname), ` in ${view.labelOf(def.file)}`] : [`${def.file}:${def.startLine}`]),
     h("section", { className: "about" },
       h("h3", {}, words.purpose),
       about.signature && h("pre", { className: "signature" }, about.signature),
@@ -171,14 +188,17 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
       origin && level !== "pro" && h("p", { className: "origin" }, origin),
       ...about.details.map((text) => h("p", {}, ...rich(text))),
       about.metrics.length > 0 && h("dl", {}, ...about.metrics.map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, value))))),
-    !isFile && h("section", { className: "impact" }, h("h3", {}, words.impact), h("p", {}, about.impact)),
+    !isFile && h("section", { className: "impact" }, h("h3", {}, words.impact), ...figures(about.impact),
+      h("div", { className: "actions" },
+        direct + indirect > 0 && h("button", { type: "button", onclick: () => show(id, { t: "impact" }) }, "Show on the map"),
+        h("button", { type: "button", onclick: () => show(id, { t: "route", to: null, pick: 0 }) }, level === "pro" ? "Call path from here" : "Find a route from here"))),
     about.steps.length > 1 && h("section", { className: "steps" }, h("h3", {}, words.steps),
       h("ol", {}, ...about.steps.map((s) =>
-        h("li", {}, h("button", { type: "button", title: "Show it in the code", onclick: () => show(s.line, s.endLine) }, h("span", {}, ...rich(s.text))))))),
-    strip(words.callers, callers.map((e) => stop(view, e, "in", level, select)),
+        h("li", {}, h("button", { type: "button", title: "Show it in the code", onclick: () => showLines(s.line, s.endLine) }, h("span", {}, ...rich(s.text))))))),
+    strip(words.callers, callers.map((e) => neighbor(view, e, "in", level, select)),
       !callers.length && note(isFile ? words.moduleCallers : words.noCallers),
       hidden > 0 && note(level === "beginner" ? `${plural(hidden, "automatic check")} also ${hidden === 1 ? "uses" : "use"} it.` : `${plural(hidden, "more caller")} in tests.`)),
-    strip(words.callees, callees.map((e) => stop(view, e, "out", level, select)), !callees.length && note(words.noCallees)),
+    strip(words.callees, callees.map((e) => neighbor(view, e, "out", level, select)), !callees.length && note(words.noCallees)),
     missed.size > 0 && h("details", { className: "missed" },
       h("summary", {}, words.missed, h("span", { className: "count" }, String(missed.size))),
       note(words.missedHint),
@@ -188,7 +208,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   root.scrollTop = 0;
 }
 
-export function renderSummary(root: HTMLElement, view: ProjectView, name: string, level: Level, select: Select) {
+export function renderSummary(root: HTMLElement, view: ProjectView, name: string, level: Level, select: Select, show: Show, hasTour: boolean) {
   const functions = [...view.graph.defs.values()].filter((d) => d.kind !== "module" && view.shows(d));
   const ranked = functions
     .map((def) => ({ def, n: view.callers(def.id).length }))
@@ -199,6 +219,8 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
   const unit = level === "beginner" ? "piece" : "function";
   root.replaceChildren(
     header(name, [`${plural(view.files().length, "file")}, ${plural(functions.length, unit)}`]),
+    ...(hasTour ? [h("section", { className: "invite" }, h("p", {}, WORDS[level].tourIntro),
+      h("button", { type: "button", className: "primary", onclick: () => show(null, { t: "tour", at: 0 }) }, "Take the tour"))] : []),
     h("section", { className: "busiest" }, h("h3", {}, WORDS[level].busiest),
       ...ranked.map(({ def, n }) => {
         const bar = h("i");
@@ -216,6 +238,137 @@ export function renderSummary(root: HTMLElement, view: ProjectView, name: string
       h("ul", {}, ...broken.slice(0, 50).map((f) => h("li", {}, h("code", {}, f))))));
   }
   root.scrollTop = 0;
+}
+
+/** Lists everything that a change to one function could affect, nearest first. */
+export function renderImpact(root: HTMLElement, view: ProjectView, id: string, level: Level, select: Select) {
+  const def = view.graph.defs.get(id)!;
+  const words = WORDS[level];
+  const byStep = new Map<number, Def[]>();
+  for (const [n, step] of affectedBy(id, view)) {
+    const other = view.graph.defs.get(n)!;
+    if (view.shows(other)) byStep.set(step, [...(byStep.get(step) ?? []), other]);
+  }
+  const titles = level === "pro" ? ["Direct callers", "Depth"] : level === "beginner" ? ["Use it directly", "Steps away"] : ["Call it directly", "Levels away"];
+  root.replaceChildren(
+    header(titleOf(def, level), [words.impact]),
+    h("section", { className: "impact" }, ...figures(explain(def, view, level).impact),
+      h("div", { className: "actions" }, h("button", { type: "button", onclick: () => select(id) }, "Back to its details"))),
+    ...[...byStep].map(([step, defs]) =>
+      strip(step === 1 ? titles[0] : level === "pro" ? `Depth ${step}` : `${step} ${titles[1].toLowerCase()}`,
+        defs.map((d) => stop(view, d, view.labelOf(d.file), level, select)))),
+  );
+  root.scrollTop = 0;
+}
+
+/** A box to search for a function, which then shows the chosen one. */
+function picker(view: ProjectView, label: string, id: string | null, level: Level, pick: (id: string) => void) {
+  const chosen = id ? view.graph.defs.get(id)! : null;
+  const name = chosen ? titleOf(chosen, level) : "";
+  const results = h("div", { className: "results", hidden: true });
+  const input = h("input", {
+    type: "search", value: name, placeholder: WORDS[level].search, autocomplete: "off", spellcheck: false, ariaLabel: label,
+    className: chosen ? "" : "missing",
+  });
+  const search = () => {
+    const query = input.value.trim();
+    results.hidden = !query || query === name;
+    if (!results.hidden) renderResults(results, view, query, level, pick);
+  };
+  input.oninput = search;
+  input.onfocus = () => input.select();
+  const field = h("div", { className: "picker" }, h("span", { ariaHidden: "true" }, label), h("div", { className: "finder" }, input, results));
+  field.addEventListener("keydown", (event) => moveThrough(event, input, results));
+  field.addEventListener("focusout", (event) => {
+    if (field.contains(event.relatedTarget as Node | null)) return;
+    results.hidden = true;
+    input.value = name;
+  });
+  return field;
+}
+
+/** Arrow keys move through search results, starting from the search box. Enter takes the first one. */
+export function moveThrough(event: KeyboardEvent, input: HTMLInputElement, results: HTMLElement) {
+  const items = [...results.querySelectorAll<HTMLButtonElement>("button")];
+  if (event.key === "Enter" && event.target === input && !results.hidden) items[0]?.click();
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const next = items.indexOf(event.target as HTMLButtonElement) + (event.key === "ArrowDown" ? 1 : -1);
+  (next < 0 ? input : items[next])?.focus();
+}
+
+interface RoutePlan {
+  from: string | null;
+  to: string | null;
+  routes: Edge[][];
+  pick: number;
+  /** There is no route this way, but there is one back. */
+  onlyBack: boolean;
+}
+
+export function renderRoute(root: HTMLElement, view: ProjectView, plan: RoutePlan, level: Level, select: Select, show: Show) {
+  const words = WORDS[level];
+  const { from, to, routes, pick, onlyBack } = plan;
+  const go = (a: string | null, b: string | null, n = 0) => show(a, { t: "route", to: b, pick: n });
+  const swap = () => go(to, from);
+  const defOf = (id: string) => view.graph.defs.get(id)!;
+  const name = (id: string) => titleOf(defOf(id), level);
+  const route = routes[pick];
+
+  const result: HTMLElement[] = [];
+  if (from && to && from === to) result.push(note("Those are the same. Pick two different ones."));
+  else if (route) {
+    const between = route.length - 1;
+    const text = level === "pro" ? `${plural(route.length, "edge")}${routes.length > 1 ? `, ${routes.length} paths of equal length` : ""}.`
+      : between ? `“${name(from!)}” leads to “${name(to!)}” through ${plural(between, level === "beginner" ? "other piece" : "other function")}.`
+      : `“${name(from!)}” ${level === "beginner" ? "uses" : "calls"} “${name(to!)}” directly.`;
+    const verb = (e: Edge) => (e.handoff ? (level === "beginner" ? "handed over" : "passed") : level === "beginner" ? "used" : "called");
+    result.push(
+      h("section", {}, h("p", {}, text),
+        routes.length > 1 && h("div", { className: "actions" }, h("button", { type: "button", onclick: () => go(from, to, (pick + 1) % routes.length) },
+          `Route ${pick + 1} of ${routes.length}: show the next`))),
+      strip("Stops", [
+        stop(view, defOf(from!), view.labelOf(defOf(from!).file), level, select),
+        ...route.map((e) => stop(view, defOf(e.to), level === "beginner" ? view.labelOf(defOf(e.to).file)
+          : `${verb(e)} at ${view.labelOf(defOf(e.from).file)}:${e.lines[0]}`, level, select, e)),
+      ]),
+    );
+  } else if (from && to) {
+    result.push(h("section", {}, h("p", {}, onlyBack ? `“${name(from)}” doesn’t lead to “${name(to)}”, but the other way round works.` : words.noRoute),
+      onlyBack && h("div", { className: "actions" }, h("button", { type: "button", onclick: swap }, "Turn it around"))));
+  }
+  root.replaceChildren(
+    header(words.route, [words.routeIntro]),
+    h("section", { className: "route-form" },
+      picker(view, "From", from, level, (id) => go(id, to)), picker(view, "To", to, level, (id) => go(from, id)),
+      h("button", { type: "button", className: "swap", ariaLabel: "Swap from and to", title: "Swap", onclick: swap }, "⇅")),
+    ...result,
+  );
+  root.scrollTop = 0;
+}
+
+/** Puts the tour's own card above the details of the stop. */
+export function renderTour(root: HTMLElement, view: ProjectView, tour: TourStop[], at: number, level: Level, show: Show, leave: () => void) {
+  const { why, count, files } = tour[at];
+  const go = (n: number) => show(null, { t: "tour", at: n });
+  const unit = plural(count, level === "beginner" ? "other piece" : "other function");
+  const text = why === "start"
+    ? level === "pro" ? `Likely entry point: no callers in the core code, reaches ${count} functions in ${plural(files, "file")}.`
+      : `${level === "beginner" ? "The program most likely starts here." : "This is most likely the main entry point."} It sets off ${unit}, in ${plural(files, "file")}.`
+    : level === "pro" ? `Fan-in ${count}, from ${plural(files, "file")}.`
+    : `${unit[0].toUpperCase() + unit.slice(1)} in ${plural(files, "file")} ${count === 1 ? "relies" : "rely"} on this one, so it’s worth knowing early.`;
+  const last = at === tour.length - 1;
+  root.prepend(h("section", { className: "tour-card" },
+    h("div", { className: "tour-line" }, ...tour.map((s, i) => {
+      const def = view.graph.defs.get(s.id)!;
+      return h("button", { type: "button", title: titleOf(def, level), ariaLabel: `Stop ${i + 1}: ${titleOf(def, level)}`, ariaCurrent: i === at ? "step" : null, onclick: () => go(i) });
+    })),
+    h("p", {}, h("b", {}, `Stop ${at + 1} of ${tour.length}. `), text),
+    at === 0 && h("p", { className: "note" }, "We picked these stops from how the code connects. The author might choose others."),
+    h("div", { className: "actions" },
+      h("button", { type: "button", className: "primary", onclick: () => (last ? leave() : go(at + 1)) }, last ? "Finish" : "Next stop"),
+      at > 0 && h("button", { type: "button", onclick: () => go(at - 1) }, "Back"),
+      !last && h("button", { type: "button", onclick: leave }, "Leave the tour"))));
 }
 
 /** The way back: the whole project, then every stop on the way here. */

@@ -23,6 +23,13 @@ export function isIgnoredDir(name: string): boolean {
   return name.startsWith(".") || IGNORED_DIRS.has(name);
 }
 
+/** Files that say how imports find their targets. */
+export function isConfigFile(path: string): boolean {
+  const parts = path.split("/");
+  const name = parts.pop()!;
+  return !parts.some(isIgnoredDir) && /^(package|[jt]sconfig(\.[\w-]+)*)\.json$/.test(name);
+}
+
 /** The language to parse a path with, or null when the file should be skipped. */
 export function languageFor(path: string): LanguageId | null {
   const parts = path.split("/");

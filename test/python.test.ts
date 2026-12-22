@@ -109,3 +109,16 @@ test("survives a syntax error and reports the file", async () => {
   expect(g.filesWithErrors).toEqual(["a.py"]);
   expect(links(g)).toContain("a.py -> a.py:ok");
 });
+
+test("links functions that are handed over instead of called", async () => {
+  const g = await graphOf({
+    "a.py": [
+      "def save(): pass", "def load(): pass", "class Box:", "    @property", "    def size(self): return 1", "    def grow(self): show(self.size)", "    def go(self): pass", "    def wire(self):", "        self.hook = save", "        later(self.go, key=load)",
+      "def wrap(f):", "    def inner(): f()", "    return inner", "again = save", "def f(save_all, items): again(); run(items)",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual([
+    "a.py:Box.grow -> a.py:Box.size", "a.py:Box.wire -> a.py:Box.go", "a.py:Box.wire -> a.py:load", "a.py:Box.wire -> a.py:save", "a.py:f -> a.py:save", "a.py:wrap -> a.py:wrap.inner",
+  ]);
+  expect(g.edges.filter((e) => !e.handoff)).toHaveLength(2);
+});

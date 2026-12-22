@@ -22,6 +22,9 @@ export interface Words {
   topLevel: string;
   likely: string;
   likelyHint: string;
+  /** For a function that is handed over to be called later. */
+  handoff: string;
+  handoffHint: string;
   missed: string;
   missedHint: string;
   source: string;
@@ -29,11 +32,19 @@ export interface Words {
   busiest: string;
   legendFocus: string;
   legendFiles: string;
+  legendLikely: string;
+  legendHandoff: string;
+  legendImpact: string;
+  route: string;
+  routeIntro: string;
+  noRoute: string;
+  tour: string;
+  tourIntro: string;
 }
 
 export const WORDS: Record<Level, Words> = {
   beginner: {
-    search: "Find a piece of the program",
+    search: "Find a piece",
     allFiles: "Whole program",
     tests: "Checks",
     depth: "Steps away",
@@ -47,6 +58,8 @@ export const WORDS: Record<Level, Words> = {
     topLevel: "Runs when the file opens",
     likely: "probably",
     likelyHint: "We matched this by its name, so it’s a good guess, not a certainty.",
+    handoff: "handed over",
+    handoffHint: "It isn’t used right here. It’s handed over, so something else can use it later.",
     missed: "Not sure about",
     missedHint: "These are used too, but we can’t tell exactly which piece each one means.",
     source: "The code itself",
@@ -54,6 +67,14 @@ export const WORDS: Record<Level, Words> = {
     busiest: "Most used pieces",
     legendFocus: "Arrows point from a piece to the ones that help it.",
     legendFiles: "Each box is a file. Files higher up use the ones below. Point at a file to see all its links.",
+    legendLikely: "Dashed lines are good guesses.",
+    legendHandoff: "Dotted lines are pieces handed over for later.",
+    legendImpact: "Every line leads to the file that changes. Numbers count the pieces in each file that could be affected.",
+    route: "Find a route",
+    routeIntro: "See how one piece of the program leads to another.",
+    noRoute: "Neither one leads to the other, as far as we can see.",
+    tour: "Take the tour",
+    tourIntro: "New here? See the pieces that matter most, one at a time.",
   },
   intermediate: {
     search: "Find a function or file",
@@ -70,13 +91,23 @@ export const WORDS: Record<Level, Words> = {
     topLevel: "Code outside functions",
     likely: "likely",
     likelyHint: "Linked by method name only: no other method in the project has this name.",
+    handoff: "callback",
+    handoffHint: "Passed along here, and called later by something else.",
     missed: "Couldn’t trace",
     missedHint: "These go through a variable, or several methods share the name.",
     source: "Source code",
     impact: "If you change this",
     busiest: "Most called functions",
-    legendFocus: "Arrows point from caller to callee. Dashed lines are likely, not certain.",
+    legendFocus: "Arrows point from caller to callee.",
     legendFiles: "Calls run downward. Only the strongest links are drawn. Point at a file to see the rest.",
+    legendLikely: "Dashed lines are likely, not certain.",
+    legendHandoff: "Dotted lines are callbacks, called later.",
+    legendImpact: "Every line leads to the file that changes. Numbers count the affected functions in each file.",
+    route: "Find a route",
+    routeIntro: "See the chain of calls that leads from one function to another.",
+    noRoute: "No chain of calls connects them, as far as we can trace.",
+    tour: "Take the tour",
+    tourIntro: "New to this code? Start with the functions that matter most.",
   },
   pro: {
     search: "Find a symbol or file",
@@ -93,12 +124,22 @@ export const WORDS: Record<Level, Words> = {
     topLevel: "Module scope",
     likely: "inferred",
     likelyHint: "Receiver type unknown; matched on a method name that is unique in the project.",
+    handoff: "reference",
+    handoffHint: "Passed by reference, not invoked here.",
     missed: "Unresolved calls",
     missedHint: "Dynamic receiver, or an ambiguous method name.",
     source: "Source",
     impact: "Blast radius",
     busiest: "Highest fan-in",
-    legendFocus: "Caller → callee. Dashed: inferred by method name.",
+    legendFocus: "Caller → callee.",
     legendFiles: "Layered by dependency, strongest edges only. Hover a file for all its edges.",
+    legendLikely: "Dashed: inferred by method name.",
+    legendHandoff: "Dotted: passed by reference.",
+    legendImpact: "Edges lead to the changed file. Counts: transitive callers per file.",
+    route: "Call path",
+    routeIntro: "Shortest static call path between two symbols.",
+    noRoute: "No static call path in either direction.",
+    tour: "Tour",
+    tourIntro: "Main entry point, then the highest fan-in across files.",
   },
 };

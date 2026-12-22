@@ -1,6 +1,6 @@
 import { Language, Parser } from "web-tree-sitter";
 import { parseJavaScript } from "./javascript";
-import { languageFor, type LanguageId } from "./languages";
+import { isConfigFile, languageFor, type LanguageId } from "./languages";
 import type { CodeGraph, ParsedFile } from "./model";
 import { parsePython } from "./python";
 import { buildGraph } from "./resolve";
@@ -61,6 +61,6 @@ export class Analyzer {
         lastPause = performance.now();
       }
     }
-    return buildGraph(parsed);
+    return buildGraph(parsed, files.filter((f) => isConfigFile(f.path)));
   }
 }

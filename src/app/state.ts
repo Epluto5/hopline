@@ -26,6 +26,15 @@ export function uniqueLabels(files: string[]): Map<string, string> {
 /** Lets "urlfor" and "url for" find `url_for`. */
 const squash = (text: string) => text.toLowerCase().replace(/[\s_\-]+/g, "");
 
+/** What the map and the panel show about the chosen function, or about the whole project. */
+export type Mode =
+  | { t: "stop" }
+  /** Everything a change to the chosen function could affect. */
+  | { t: "impact" }
+  /** The way from the chosen function to another one. */
+  | { t: "route"; to: string | null; pick: number }
+  | { t: "tour"; at: number };
+
 /** The analyzed project, filtered by whether tests are shown. */
 export class ProjectView {
   includeTests = false;
@@ -104,8 +113,8 @@ export class ProjectView {
     return scored.slice(0, limit).map(([, def]) => def);
   }
 
-  /** Files that call other files, busiest first. */
-  fileLinks(limit: number): { files: string[]; total: number; links: Map<string, { from: string; to: string; calls: number }> } {
+  /** Files that call other files, busiest first. `first` names files to include before any others. */
+  fileLinks(limit: number, first: string[] = []): { files: string[]; total: number; links: Map<string, { from: string; to: string; calls: number }> } {
     const links = new Map<string, { from: string; to: string; calls: number }>();
     const weight = new Map(this.files().map((f) => [f, 0]));
     const total = weight.size;
@@ -120,7 +129,8 @@ export class ProjectView {
       weight.set(from.file, weight.get(from.file)! + 1);
       weight.set(to.file, weight.get(to.file)! + 1);
     }
-    const files = [...weight].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([f]) => f);
+    const rank = (file: string) => (first.includes(file) ? first.indexOf(file) : first.length);
+    const files = [...weight].filter(([f, n]) => n > 0 || first.includes(f)).sort((a, b) => rank(a[0]) - rank(b[0]) || b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([f]) => f);
     const kept = new Set(files);
     for (const [key, link] of links) if (!kept.has(link.from) || !kept.has(link.to)) links.delete(key);
     return { files, total, links };

@@ -1,15 +1,15 @@
-import type { Def } from "../core/model";
+import type { Def, Edge } from "../core/model";
 import { titleOf } from "./explain";
-import { focusLayout, overviewLayout, roundedPath, type Box, type Layout, type Link, type Measure, type Point } from "./layout";
+import { focusLayout, overviewLayout, roundedPath, routeLayout, type Box, type Layout, type Link, type Measure, type Point } from "./layout";
 import type { ProjectView } from "./state";
 import type { Level } from "./words";
 
 const MAX_OVERVIEW_FILES = 20;
 const NARROW = 620;
 const FONTS = {
-  title: '600 14px "Hanken Grotesk Variable"',
-  subtitle: '500 12px "Hanken Grotesk Variable"',
-  focus: '700 20px "Hanken Grotesk Variable"',
+  title: '600 14px "Figtree Variable"',
+  subtitle: '500 12.5px "Figtree Variable"',
+  focus: '700 23px "Gabarito Variable"',
 };
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2;
@@ -44,10 +44,19 @@ interface Camera {
   zoom: number;
 }
 
+/** What the map is showing. */
+type Scene =
+  | { t: "focus"; id: string; depth: number; level: Level }
+  /** Files, with what a change to one function affects lit up, if there is one. */
+  | { t: "files"; changed?: string }
+  | { t: "route"; route: Edge[]; level: Level };
+
 interface DrawnLink {
   link: Link;
   group: SVGGElement;
 }
+
+const radii = { focus: 22, near: 13, far: 13, file: 11, more: 13 };
 
 const ease = (t: number) => 1 - (1 - t) ** 4;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -57,7 +66,7 @@ export class CallMap {
   private readonly stage = svg("g");
   private layout: Layout | null = null;
   private view: ProjectView | null = null;
-  private focus: { id: string; depth: number; level: Level } | null = null;
+  private scene: Scene = { t: "files" };
   private readonly expanded = new Set<number>();
   private places = new Map<string, Point>();
   private nodes = new Map<string, SVGGElement>();
@@ -88,35 +97,49 @@ export class CallMap {
     return this.container.clientWidth < NARROW;
   }
 
+  /** The function in the middle, if there is one. */
+  private get focus(): string | null {
+    return this.scene.t === "focus" ? this.scene.id : null;
+  }
+
+  /** Returns which special lines are on the map, for the legend. */
   showFocus(view: ProjectView, id: string, depth: number, level: Level) {
-    if (this.view !== view) this.places.clear();
-    if (this.focus?.id !== id) this.expanded.clear();
-    this.view = view;
-    this.focus = { id, depth, level };
-    this.redraw();
+    if (this.focus !== id) this.expanded.clear();
+    return this.show(view, { t: "focus", id, depth, level });
+  }
+
+  showRoute(view: ProjectView, route: Edge[], level: Level) {
+    return this.show(view, { t: "route", route, level });
   }
 
   /** Returns how many files are drawn, out of how many. */
-  showOverview(view: ProjectView): { shown: number; total: number } {
-    if (this.view !== view) this.places.clear();
-    this.view = view;
-    this.focus = null;
-    const layout = this.redraw();
+  showFiles(view: ProjectView, changed?: string): { shown: number; total: number } {
+    const layout = this.show(view, { t: "files", changed });
     return { shown: layout.boxes.length, total: layout.total! };
   }
 
+  private show(view: ProjectView, scene: Scene) {
+    if (this.view !== view) this.places.clear();
+    this.view = view;
+    this.scene = scene;
+    return this.redraw();
+  }
+
   private redraw(): Layout & { total?: number } {
-    const view = this.view!;
     this.width = this.container.clientWidth;
-    const { focus } = this;
-    const layout: Layout & { total?: number } = focus
-      ? focusLayout(view, focus.id, {
-        depth: focus.depth, expanded: this.expanded, measure, narrow: this.narrow, title: (def: Def) => titleOf(def, focus.level),
-      })
-      : overviewLayout(view, { limit: MAX_OVERVIEW_FILES, measure, width: this.narrow ? this.width - 60 : Math.max(620, this.width * 0.95) });
-    view.paint(layout.files);
+    const layout = this.arrange(this.view!, this.scene);
+    this.view!.paint(layout.files);
     this.draw(layout);
     return layout;
+  }
+
+  private arrange(view: ProjectView, scene: Scene): Layout & { total?: number } {
+    const { narrow } = this;
+    const width = narrow ? this.width - 60 : Math.max(620, this.width * 0.95);
+    if (scene.t === "files") return overviewLayout(view, { limit: MAX_OVERVIEW_FILES, measure, width, changed: scene.changed });
+    const title = (def: Def) => titleOf(def, scene.level);
+    return scene.t === "route" ? routeLayout(view, scene.route, { width: width - 80, measure, narrow, title })
+      : focusLayout(view, scene.id, { depth: scene.depth, expanded: this.expanded, measure, narrow, title });
   }
 
   zoomBy(factor: number) {
@@ -134,7 +157,7 @@ export class CallMap {
     const before = this.places;
     this.layout = layout;
     this.moved = false;
-    const origin = this.focus ? before.get(this.focus.id) : undefined;
+    const origin = this.focus ? before.get(this.focus) : undefined;
     this.places = new Map(layout.boxes.map((b) => [b.id, before.get(b.id) ?? origin ?? [b.x, b.y]]));
 
     // Quiet lines go underneath. Within a net, one casing under all lines keeps the branches joined.
@@ -143,7 +166,7 @@ export class CallMap {
       nets.set(link.net, [...(nets.get(link.net) ?? []), link]);
     }
     this.links = [];
-    const lines = svg("g", { class: `lines ${this.focus ? "" : "files"}` });
+    const lines = svg("g", { class: `lines ${this.scene.t === "files" ? "files" : ""}` });
     for (const net of nets.values()) {
       const drawn = net.map((link) => this.drawLink(link));
       this.links.push(...drawn);
@@ -168,19 +191,17 @@ export class CallMap {
 
   private drawBox(box: Box): SVGGElement {
     const { w, h } = box;
-    const group = svg("g", { class: `station ${box.kind} ${this.view!.lineOf(box.file)}`, tabindex: 0, role: "button" });
-    group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: h / 2 }));
+    const group = svg("g", { class: `station ${box.kind} ${box.light ?? ""} ${this.view!.lineOf(box.file)}`, tabindex: 0, role: "button" });
+    group.append(svg("rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: radii[box.kind] }));
     if (box.kind === "more") {
       group.append(text(box.title, { x: 0, y: 5, "text-anchor": "middle", class: "title" }));
       group.setAttribute("aria-label", `Show ${box.title}`);
     } else {
       const focus = box.kind === "focus";
-      const dot = -w / 2 + (focus ? 0 : 18);
-      const left = focus ? 0 : dot + 13;
+      const left = focus ? 0 : -w / 2 + 16;
       const anchor = focus ? "middle" : "start";
-      if (!focus) group.append(svg("circle", { cx: dot, cy: 0, r: 5.5 }));
       group.append(text(box.title, { x: left, y: box.subtitle ? (focus ? 1 : -2) : 5, class: "title", "text-anchor": anchor }));
-      if (box.subtitle) group.append(text(box.subtitle, { x: left, y: focus ? 20 : 14, class: "subtitle", "text-anchor": anchor }));
+      if (box.subtitle) group.append(text(box.subtitle, { x: left, y: focus ? 21 : 14.5, class: "subtitle", "text-anchor": anchor }));
       group.setAttribute("aria-label", box.subtitle ? `${box.title}, ${box.subtitle}` : box.title);
       const title = svg("title");
       title.textContent = box.id.replace(/@\d+$/, "").replace("#", "\n");
@@ -210,7 +231,7 @@ export class CallMap {
     const angle = (Math.atan2(end[1] - before[1], end[0] - before[0]) * 180) / Math.PI;
     const size = link.style === "main" ? 1 : 0.75;
     const d = roundedPath(points, link.style === "main" ? 14 : 8);
-    const group = svg("g", { class: `link ${link.style}${link.certain ? "" : " likely"}` },
+    const group = svg("g", { class: `link ${link.style}${link.certain ? "" : " likely"}${link.handoff ? " handoff" : ""}${link.lit ? " lit" : ""}` },
       svg("path", { class: "track", d }),
       svg("path", { class: "train", d }),
       svg("path", { class: "arrow", d: "M1,0 L-9,-5.5 L-9,5.5 Z", transform: `translate(${end}) rotate(${angle}) scale(${size})` }));
@@ -226,7 +247,7 @@ export class CallMap {
       if (on) near.add(link.from).add(link.to);
     }
     // Everything already leads to the chosen function, so fading would only flicker.
-    this.stage.classList.toggle("tracing", !!id && near.size > 1 && id !== this.focus?.id);
+    this.stage.classList.toggle("tracing", !!id && near.size > 1 && id !== this.focus);
     for (const [key, node] of this.nodes) node.classList.toggle("on", near.has(key));
   }
 

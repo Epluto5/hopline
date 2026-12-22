@@ -1,9 +1,15 @@
 /* Only the Latin part of each font; other scripts use the system's own. */
 @font-face {
-  font-family: "Hanken Grotesk Variable";
-  font-weight: 100 900;
+  font-family: "Gabarito Variable";
+  font-weight: 400 900;
   font-display: swap;
-  src: url("@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
+  src: url("@fontsource-variable/gabarito/files/gabarito-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Figtree Variable";
+  font-weight: 300 900;
+  font-display: swap;
+  src: url("@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "JetBrains Mono Variable";

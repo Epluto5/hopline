@@ -1,5 +1,5 @@
 import type { SourceFile } from "../core/analyze";
-import { isIgnoredDir, languageFor, MAX_FILE_BYTES } from "../core/languages";
+import { isConfigFile, isIgnoredDir, languageFor, MAX_FILE_BYTES } from "../core/languages";
 import { plural } from "./dom";
 
 export interface Project {
@@ -13,6 +13,9 @@ type Progress = (message: string) => void;
 
 const MAX_FILES = 5000;
 const MAX_REPO_FILES = 1500;
+
+/** Code, and the settings that tell where imports lead. */
+const isWanted = (path: string) => !!languageFor(path) || isConfigFile(path);
 
 function describeSkipped(tooMany: number, tooBig: number): string | undefined {
   const parts = [];
@@ -52,7 +55,7 @@ export async function pickFolder(progress: Progress): Promise<Project | null> {
     for await (const entry of dir.values()) {
       if (entry.kind === "directory") {
         if (!isIgnoredDir(entry.name)) await walk(entry, `${prefix}${entry.name}/`);
-      } else if (languageFor(prefix + entry.name)) {
+      } else if (isWanted(prefix + entry.name)) {
         entries.push({ path: prefix + entry.name, file: await entry.getFile() });
         if (entries.length % 100 === 0) progress(`Found ${plural(entries.length, "file")}…`);
       }
@@ -68,7 +71,7 @@ export function fromFileInput(list: FileList): Promise<Project> {
   const name = all[0]?.webkitRelativePath.split("/")[0] ?? "Folder";
   const entries = all
     .map((file) => ({ path: file.webkitRelativePath.split("/").slice(1).join("/"), file }))
-    .filter((e) => languageFor(e.path));
+    .filter((e) => isWanted(e.path));
   return readFiles(name, entries);
 }
 
@@ -97,7 +100,7 @@ export async function loadRepo(repo: string, progress: Progress): Promise<Projec
     truncated: boolean;
   }>(`${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
 
-  const code = tree.filter((e) => e.type === "blob" && languageFor(e.path));
+  const code = tree.filter((e) => e.type === "blob" && isWanted(e.path));
   const small = code.filter((e) => (e.size ?? 0) <= MAX_FILE_BYTES);
   const kept = small.slice(0, MAX_REPO_FILES);
   const files: SourceFile[] = [];

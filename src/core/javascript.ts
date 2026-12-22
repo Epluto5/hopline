@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
-import { bindLocal, FileBuilder, newScope, type Context } from "./builder";
-import type { Def, ParsedFile, Scope, TypeRef } from "./model";
+import { bindLocal, bindRef, FileBuilder, newScope, type Context } from "./builder";
+import type { Def, Member, ParsedFile, Scope, TypeRef } from "./model";
 
 const field = (node: Node, name: string) => node.childForFieldName(name);
 
@@ -108,6 +108,16 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     for (const child of node.namedChildren) visit(child, ctx);
   }
 
+  /** Visit a value that something else receives, and note it if it is the name of a function. */
+  function visitValue(node: Node | null, ctx: Context) {
+    if (!node) return;
+    const value = unwrap(node);
+    if (value.type === "identifier" || value.type === "shorthand_property_identifier" || value.type === "member_expression") {
+      b.handoff(pathOf(value), value, ctx);
+    }
+    visit(value, ctx);
+  }
+
   function bindPattern(node: Node | null, ctx: Context, type?: TypeRef) {
     if (!node) return;
     switch (node.type) {
@@ -180,6 +190,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const nameNode = field(member, "name") ?? field(member, "property");
       if (member.type === "method_definition") {
         const method = b.define(nameNode!.text, "method", member, inner);
+        if (member.children.some((n) => n.type === "get")) method.isProperty = true;
         info.members.set(method.name, method);
         visitBody(member, inner, method, def);
       } else if (member.type === "field_definition" || member.type === "public_field_definition") {
@@ -200,8 +211,9 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   }
 
   /** `const api = { load() {}, save: () => {} }` becomes `api.load` and `api.save`. */
-  function visitObject(node: Node, ctx: Context, name: string): Map<string, Def> {
-    const members = new Map<string, Def>();
+  function visitObject(node: Node, ctx: Context, name: string): Map<string, Member> {
+    const members = new Map<string, Member>();
+    const isExport = name === "exports" || name === "default";
     const inner: Context = { ...ctx, prefix: [...ctx.prefix, name] };
     for (const child of node.namedChildren) {
       const key = field(child, child.type === "pair" ? "key" : "name");
@@ -210,7 +222,13 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         const def = b.define(key.text.replace(/^["']|["']$/g, ""), "method", child, inner, fn);
         members.set(def.name, def);
         visitBody(fn, inner, def, thisFor(fn, null));
-      } else visit(child, ctx);
+        continue;
+      }
+      const value = child.type === "pair" ? unwrap(field(child, "value")!) : child;
+      const path = value.type === "shorthand_property_identifier" ? [value.text] : pathOf(value);
+      if (!path.includes("?")) members.set((key ?? value).text.replace(/^["']|["']$/g, ""), { path, scope: ctx.scope });
+      // Exporting a function doesn't use it.
+      if (path.includes("?") || !isExport) visit(child, ctx);
     }
     return members;
   }
@@ -253,7 +271,10 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       if (members.size) names.set(name, { t: "object", members });
       else bindLocal(ctx.scope, name);
     } else {
-      bindLocal(ctx.scope, name, annotationType(field(node, "type"), ctx.scope) ?? newType(value, ctx.scope));
+      const type = annotationType(field(node, "type"), ctx.scope) ?? newType(value, ctx.scope);
+      const path = value ? pathOf(value) : ["?"];
+      if (!type && !path.includes("?")) bindRef(ctx.scope, name, path);
+      else bindLocal(ctx.scope, name, type);
       if (value) visit(value, ctx);
     }
   }
@@ -313,10 +334,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         exports.set("default", { t: "def", def });
         return;
       } else if (value.type === "object") {
-        for (const [key, def] of visitObject(value, ctx, "exports")) exports.set(key, { t: "def", def });
-        for (const pair of value.namedChildren) {
-          const item = pair.type === "pair" ? field(pair, "value") : null;
-          if (item?.type === "identifier") exports.set(field(pair, "key")!.text, { t: "alias", name: item.text });
+        for (const [key, member] of visitObject(value, ctx, "exports")) {
+          exports.set(key, "path" in member ? { t: "ref", ref: member } : { t: "def", def: member });
         }
         return;
       }
@@ -332,7 +351,9 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       }
     }
     for (const target of targets) visit(target, ctx);
-    visit(value, ctx);
+    // Exporting a function doesn't use it.
+    if (paths.some((p) => p[0] === "exports" || p[0] === "module")) visit(value, ctx);
+    else visitValue(value, ctx);
   }
 
   /** `this.db = db`, where `db` is a parameter with a written type. */
@@ -463,9 +484,28 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         return visit(field(node, "body")!, ctx);
       case "call_expression": {
         const fn = field(node, "function")!;
-        if (fn.type !== "import") b.call(pathOf(fn), node, ctx, headType(fn, ctx.scope));
+        const path = pathOf(fn);
+        const last = path.length > 1 ? path[path.length - 1] : "";
+        if (last === "bind") b.handoff(path.slice(0, -1), node, ctx);
+        else if (last === "call" || last === "apply") b.call(path.slice(0, -1), node, ctx, headType(fn, ctx.scope));
+        else if (fn.type !== "import") b.call(path, node, ctx, headType(fn, ctx.scope));
         return visitChildren(node, ctx);
       }
+      case "arguments":
+      case "array":
+      case "jsx_expression":
+      case "return_statement":
+        for (const child of node.namedChildren) visitValue(child, ctx);
+        return;
+      case "shorthand_property_identifier":
+        return b.handoff([node.text], node, ctx);
+      case "pair":
+        visit(field(node, "key")!, ctx);
+        return visitValue(field(node, "value"), ctx);
+      case "ternary_expression":
+        visit(field(node, "condition")!, ctx);
+        visitValue(field(node, "consequence"), ctx);
+        return visitValue(field(node, "alternative"), ctx);
       case "new_expression":
         b.call(pathOf(field(node, "constructor")!), node, ctx);
         return visitChildren(node, ctx);

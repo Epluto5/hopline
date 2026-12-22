@@ -1,5 +1,5 @@
 import type { Node } from "web-tree-sitter";
-import { bindLocal, FileBuilder, newScope, type Context } from "./builder";
+import { bindLocal, bindRef, FileBuilder, newScope, type Context } from "./builder";
 import type { Def, ParsedFile, TypeRef, Scope } from "./model";
 
 const field = (node: Node, name: string) => node.childForFieldName(name);
@@ -61,9 +61,16 @@ export function parsePython(path: string, root: Node): ParsedFile {
     for (const node of nodes) visit(node, ctx);
   }
 
-  function visitFunction(node: Node, ctx: Context, cls: Def | null, isStatic: boolean) {
+  /** Visit a value that something else receives, and note it if it is the name of a function. */
+  function visitValue(node: Node, ctx: Context) {
+    if (node.type === "identifier" || node.type === "attribute") b.handoff(pathOf(node), node, ctx);
+    visit(node, ctx);
+  }
+
+  function visitFunction(node: Node, ctx: Context, cls: Def | null, isStatic: boolean, isProperty = false) {
     const name = field(node, "name")!.text;
     const def = b.define(name, cls ? "method" : "function", node, ctx);
+    if (isProperty) def.isProperty = true;
     if (cls) cls.cls!.members.set(name, def);
     ctx.scope.names.set(name, { t: "def", def });
 
@@ -151,7 +158,7 @@ export function parsePython(path: string, root: Node): ParsedFile {
         if (decorators.some((d) => /^@(\w+\.)?overload$/.test(d.text))) return;
         visitAll(decorators, ctx);
         if (inner.type === "class_definition") visitClass(inner, ctx);
-        else visitFunction(inner, ctx, cls, decorators.some((d) => d.text === "@staticmethod"));
+        else visitFunction(inner, ctx, cls, decorators.some((d) => d.text === "@staticmethod"), decorators.some((d) => /^@([\w.]+\.)?(cached_)?property$/.test(d.text)));
         return;
       }
       case "function_definition":
@@ -179,10 +186,13 @@ export function parsePython(path: string, root: Node): ParsedFile {
         const right = field(node, "right");
         const type = annotationType(field(node, "type"), ctx.scope) ?? valueType(right, ctx.scope);
         const left = field(node, "left")!;
-        bindTarget(left, type, ctx);
+        const path = right ? pathOf(right) : ["?"];
+        if (!type && left.type === "identifier" && !path.includes("?")) bindRef(ctx.scope, left.text, path);
+        else bindTarget(left, type, ctx);
         // A type written on a class attribute also describes `self.<attribute>`.
         if (cls && type && left.type === "identifier") cls.cls!.attrTypes.set(left.text, type);
-        if (right) visit(right, ctx);
+        // `self.on_save = save` hands a function over. A plain variable is only another name for it.
+        if (right) (left.type === "identifier" ? visit : visitValue)(right, ctx);
         return;
       }
       case "named_expression": {
@@ -210,6 +220,16 @@ export function parsePython(path: string, root: Node): ParsedFile {
         }
         return visitAll(node.namedChildren, ctx);
       }
+      case "argument_list":
+      case "list":
+      case "tuple":
+      case "return_statement":
+      case "conditional_expression":
+        for (const child of node.namedChildren) visitValue(child, ctx);
+        return;
+      case "keyword_argument":
+      case "pair":
+        return visitValue(field(node, "value")!, ctx);
       default:
         // Statements directly inside a class body can be nested in `if` blocks.
         for (const child of node.namedChildren) visit(child, ctx, node.type === "call" ? null : cls);

@@ -1,6 +1,7 @@
 import type { Def, Facts, Step } from "../core/model";
 import { isTestFile } from "../core/resolve";
 import { basename, plural } from "./dom";
+import { affectedBy } from "./journeys";
 import type { ProjectView } from "./state";
 import type { Level } from "./words";
 
@@ -15,7 +16,8 @@ export interface Explanation {
   /** Short labelled numbers. */
   metrics: [label: string, value: string][];
   steps: { text: string; line: number; endLine: number }[];
-  impact: string;
+  /** What a change could affect. */
+  impact: { figures: [count: number, label: string][]; note: string };
 }
 
 const MAX_STEPS = 9;
@@ -122,7 +124,7 @@ function describeStep(step: Step, helpers: Def[], level: Level): string {
   const named = new Set(step.subject?.map(plainWords));
   const others = simple ? helpers.filter((d) => !named.has(plainWords(d.name))) : helpers;
   const names = [...new Set(others.map((d) => (simple ? `“${plainWords(d.name)}”` : code(d.kind === "method" ? d.qualname : d.name))))];
-  const using = names.length ? (simple ? `, with help from ${list(names, 3)}` : `, calling ${list(names, 3)}`) : "";
+  const using = names.length ? (simple ? `, with help from ${list(names, 3)}` : `, using ${list(names, 3)}`) : "";
   const subject = step.subject?.length ? list(step.subject.map((s) => (simple ? `“${plainWords(s.slice(s.lastIndexOf(".") + 1))}”` : code(s))), 3) : "";
   switch (step.kind) {
     case "check":
@@ -150,7 +152,7 @@ function describeStep(step: Step, helpers: Def[], level: Level): string {
     case "set":
       return simple ? `Works out ${subject || "a value"}${using}` : `Sets ${subject || "a value"}${using}`;
     case "do":
-      if (names.length) return simple ? `Asks ${list(names, 3)} to do its part` : `Calls ${list(names, 3)}`;
+      if (names.length) return simple ? `Asks ${list(names, 3)} to do its part` : `Uses ${list(names, 3)}`;
       return simple ? "Does a small job" : "Runs a statement";
   }
 }
@@ -183,40 +185,27 @@ export interface Reach {
 
 /** Everything that runs this, directly or through other functions. Tests are counted apart. */
 export function reachOf(def: Def, view: ProjectView): Reach {
-  const seen = new Set([def.id]);
-  const direct = new Set((view.graph.in.get(def.id) ?? []).map((e) => e.from));
-  const queue = [def.id];
-  for (let i = 0; i < queue.length; i++) {
-    for (const { from } of view.graph.in.get(queue[i]) ?? []) {
-      if (seen.has(from)) continue;
-      seen.add(from);
-      queue.push(from);
-    }
-  }
-  seen.delete(def.id);
-  const all = [...seen].map((id) => view.graph.defs.get(id)!);
+  const steps = affectedBy(def.id, view);
+  const all = [...steps.keys()].map((id) => view.graph.defs.get(id)!);
   const code = all.filter((d) => !isTestFile(d.file));
   return {
-    direct: code.filter((d) => direct.has(d.id)).length,
-    indirect: code.filter((d) => !direct.has(d.id)).length,
+    direct: code.filter((d) => steps.get(d.id) === 1).length,
+    indirect: code.filter((d) => steps.get(d.id)! > 1).length,
     tests: all.length - code.length,
     files: new Set(code.map((d) => d.file)).size,
   };
 }
 
-function describeImpact(reach: Reach, level: Level): string {
-  const { direct, indirect, tests, files } = reach;
-  if (level === "pro") {
-    return `${direct} direct, ${indirect} transitive, across ${plural(files, "file")}. ${tests ? `Reached by ${plural(tests, "test function")}.` : "No test found that reaches it."}`;
-  }
-  if (level === "beginner") {
-    if (!direct && !indirect) return `We can’t see anything that would notice.${tests ? ` ${tests} automatic ${tests === 1 ? "check looks" : "checks look"} at it.` : ""}`;
-    const far = indirect ? `, and ${indirect} more further along the line` : "";
-    const checks = tests ? ` ${tests} automatic ${tests === 1 ? "check" : "checks"} would help catch a mistake.` : " We found no automatic checks for it.";
-    return `${direct} ${direct === 1 ? "piece uses" : "pieces use"} it directly${far}. They could be affected.${checks}`;
-  }
-  if (!direct && !indirect) return `No callers would be affected, as far as we can trace. ${tests ? `${plural(tests, "test")} would run it.` : "We found no tests for it."}`;
-  return `Could affect ${plural(direct, "direct caller")}${indirect ? ` and ${indirect} more through them` : ""}, in ${plural(files, "file")}. ${tests ? `${plural(tests, "test")} would run it.` : "We found no tests for it."}`;
+function describeImpact({ direct, indirect, tests }: Reach, level: Level): Explanation["impact"] {
+  const labels = {
+    beginner: [direct === 1 ? "piece uses it" : "pieces use it", "more down the line", tests === 1 ? "check guards it" : "checks guard it"],
+    intermediate: [direct === 1 ? "direct caller" : "direct callers", "indirect", tests === 1 ? "test runs it" : "tests run it"],
+    pro: ["direct", "transitive", "tests"],
+  }[level];
+  const notes = [];
+  if (!direct && !indirect && level !== "pro") notes.push(level === "beginner" ? "Nothing we can see would notice." : "No callers found, as far as we can trace.");
+  if (!tests && level !== "pro") notes.push(level === "beginner" ? "We found no automatic checks for it, so take extra care." : "We found no tests for it.");
+  return { figures: [direct, indirect, tests].map((n, i) => [n, labels[i]]), note: notes.join(" ") };
 }
 
 export function explain(def: Def, view: ProjectView, level: Level): Explanation {

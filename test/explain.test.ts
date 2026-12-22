@@ -38,7 +38,7 @@ test("explains the same function differently at each level", async () => {
     "Goes through “parts” one by one, with help from “clean up”.",
     "Gives back the result, with help from “build”.",
   ]);
-  expect(beginner.impact).toBe("1 piece uses it directly, and 1 more further along the line. They could be affected. 1 automatic check would help catch a mistake.");
+  expect(beginner.impact).toEqual({ figures: [[1, "piece uses it"], [1, "more down the line"], [1, "check guards it"]], note: "" });
 
   const intermediate = explain(def, view, "intermediate");
   expect(intermediate.details).toEqual([

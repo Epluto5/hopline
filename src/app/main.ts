@@ -1,3 +1,5 @@
+/** Starts the app: opens projects, keeps track of where you are, and tells the map and the panels what to show. */
+
 import runtimeUrl from "web-tree-sitter/web-tree-sitter.wasm?url";
 import javascriptUrl from "tree-sitter-javascript/tree-sitter-javascript.wasm?url";
 import pythonUrl from "tree-sitter-python/tree-sitter-python.wasm?url";
@@ -7,10 +9,13 @@ import { Analyzer } from "../core/analyze";
 import type { LanguageId } from "../core/languages";
 import { byId, h, plural } from "./dom";
 import { example } from "./example";
+import { findRoutes, planTour, type TourStop } from "./journeys";
 import { canPickFolder, fromFileInput, loadRepo, parseRepo, pickFolder, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
-import { renderDetails, renderFiles, renderResults, renderSummary, renderTrail } from "./panels";
-import { ProjectView } from "./state";
+import {
+  moveThrough, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
+} from "./panels";
+import { ProjectView, type Mode } from "./state";
 import { LEVELS, WORDS, type Level } from "./words";
 import "./fonts.css";
 import "./style.css";
@@ -26,16 +31,25 @@ interface Place {
   source: "example" | "folder" | "repo";
   name: string;
   trail: string[];
+  mode: Mode;
+}
+
+/** The part of a place that an address can hold. */
+interface Spot {
+  trail: string[];
+  mode: Mode;
 }
 
 interface OpenProject {
   view: ProjectView;
   name: string;
   source: Place["source"];
+  tour: TourStop[];
 }
 
-const LEVEL_KEY = "whocalls-level";
-const EXAMPLE_START = "app/load.ts#loadRepo";
+const LEVEL_KEY = "hopline-level";
+const STOP: Mode = { t: "stop" };
+const EXAMPLE_START: Spot = { trail: ["app/load.ts#loadRepo"], mode: STOP };
 const MAX_TRAIL = 8;
 
 const search = byId<HTMLInputElement>("search");
@@ -50,6 +64,7 @@ const start = byId<HTMLDialogElement>("start");
 const projects = new Map<string, OpenProject>();
 let current = "";
 let trail: string[] = [];
+let mode: Mode = STOP;
 let loading = 0;
 let usedKeyboard = false;
 
@@ -80,29 +95,54 @@ function draw() {
   const { view, name, source } = project;
   const id = selected();
   const words = WORDS[level];
+  const details = byId("details");
   const empty = byId("empty");
-  let legend = id ? words.legendFocus : words.legendFiles;
+  const legend: string[] = [];
+  const explainLines = ({ links }: { links: { certain: boolean; handoff?: boolean }[] }) => {
+    legend.push(words.legendFocus);
+    if (links.some((l) => !l.certain)) legend.push(words.legendLikely);
+    if (links.some((l) => l.handoff)) legend.push(words.legendHandoff);
+  };
   empty.hidden = true;
-  depth.hidden = !id;
-  byId("overview").ariaPressed = String(!id);
+  depth.hidden = !id || !(mode.t === "stop" || mode.t === "tour");
+  byId("overview").ariaPressed = String(!id && mode.t === "stop");
+  byId("route").ariaPressed = String(mode.t === "route");
+  byId("tour").ariaPressed = String(mode.t === "tour");
+  byId("tour").hidden = !project.tour.length;
+
   // The map goes first, because it decides which files get a color.
-  if (id) {
-    map.showFocus(view, id, steps(), level);
-    renderDetails(byId("details"), view, id, level, select);
+  if (mode.t === "route") {
+    const { to, pick } = mode;
+    const routes = id && to ? findRoutes(id, to, view) : [];
+    if (routes.length) explainLines(map.showRoute(view, routes[pick] ?? routes[0], level));
+    else if (id ?? to) explainLines(map.showFocus(view, (id ?? to)!, 1, level));
+    else map.showFiles(view);
+    const onlyBack = !!id && !!to && id !== to && !routes.length && findRoutes(to, id, view, 1).length > 0;
+    renderRoute(details, view, { from: id, to, routes, pick: routes[pick] ? pick : 0, onlyBack }, level, select, show);
+  } else if (id && mode.t === "impact") {
+    const { shown, total } = map.showFiles(view, id);
+    legend.push(words.legendImpact);
+    if (shown < total) legend.push(`Showing ${shown} of ${total} files.`);
+    renderImpact(details, view, id, level, select);
+  } else if (id) {
+    explainLines(map.showFocus(view, id, steps(), level));
+    renderDetails(details, view, id, level, select, show);
+    if (mode.t === "tour") renderTour(details, view, project.tour, mode.at, level, show, () => select(id));
   } else {
-    const { shown, total } = map.showOverview(view);
-    renderSummary(byId("details"), view, name, level, select);
-    if (shown < total) legend += ` Showing the ${shown} most connected of ${total}.`;
+    const { shown, total } = map.showFiles(view);
+    renderSummary(details, view, name, level, select, show, project.tour.length > 1);
+    if (shown) legend.push(words.legendFiles);
+    if (shown && shown < total) legend.push(`Showing the ${shown} most connected of ${total}.`);
     if (!shown) {
-      legend = "";
       empty.replaceChildren(...(total ? ["No file here uses another. Pick one from the list."]
         : view.graph.files.length ? [`Only tests found. Turn on “${words.tests}” to see them.`]
-        : [h("span", {}, "No code we can read here. Whocalls reads Python, JavaScript and TypeScript."),
+        : [h("span", {}, "No code we can read here. Hopline reads Python, JavaScript and TypeScript."),
           h("button", { type: "button", className: "primary", onclick: openStart }, "Open another project")]));
       empty.hidden = false;
     }
   }
-  byId("legend").textContent = legend;
+  byId("story").className = `story ${id && mode.t !== "route" ? view.lineOf(view.graph.defs.get(id)!.file) : "line-none"}${mode.t === "tour" ? " touring" : ""}`;
+  byId("legend").textContent = legend.join(" ");
   renderFiles(byId("list"), view, id, level, select);
   renderTrail(byId("trail"), view, source === "example" ? `${name} (example project)` : name, trail, level, select);
 }
@@ -115,23 +155,44 @@ function showResults(open: boolean) {
   if (!results.hidden) renderResults(results, project!, query, level, select);
 }
 
+/** Ids are encoded, so `=` and `&` are free to mark the other modes. */
 function address(): string {
   const { source, name } = projects.get(current)!;
-  const id = selected();
-  return `${location.pathname}${source === "repo" ? `?repo=${name}` : ""}${id ? `#${encodeURIComponent(id)}` : ""}`;
+  const id = selected() ? encodeURIComponent(selected()!) : "";
+  const hash = mode.t === "tour" ? `tour=${mode.at + 1}` : mode.t === "impact" ? `impact=${id}`
+    : mode.t === "route" ? `route=${id}&${mode.to ? encodeURIComponent(mode.to) : ""}` : id;
+  return `${location.pathname}${source === "repo" ? `?repo=${name}` : ""}${hash ? `#${hash}` : ""}`;
 }
 
-/** Show a trail of stops in the current project. */
-function visit(next: string[], remember: "push" | "replace" | "no") {
+function readAddress(): Spot {
+  const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route)=)?(.*)$/) ?? [];
+  const [first = "", second = ""] = (rest ?? "").split("&").map(decodeURIComponent);
+  const trail = first && kind !== "tour" ? [first] : [];
+  if (kind === "tour") return { trail, mode: { t: "tour", at: Math.max(0, Number(first) - 1 || 0) } };
+  if (kind === "route") return { trail, mode: { t: "route", to: second || null, pick: 0 } };
+  return { trail, mode: kind === "impact" ? { t: "impact" } : STOP };
+}
+
+/** Finds the functions of a spot in this project, and leaves out what isn't there. */
+function locate({ view, tour }: OpenProject, spot: Spot): Spot {
+  const trail = spot.trail.map((id) => findId(view, id)).filter((id) => id !== undefined);
+  const { mode } = spot;
+  if (mode.t === "tour") return tour[mode.at] ? { trail: [tour[mode.at].id], mode } : { trail, mode: STOP };
+  if (mode.t === "route") return { trail, mode: { ...mode, to: (mode.to && findId(view, mode.to)) ?? null } };
+  return { trail, mode: trail.length ? mode : STOP };
+}
+
+/** Go to a spot in the current project. */
+function visit(spot: Spot, remember: "push" | "replace" | "no") {
   const project = projects.get(current)!;
-  trail = next.filter((id) => project.view.graph.defs.has(id));
+  ({ trail, mode } = locate(project, spot));
   const def = trail.length ? project.view.graph.defs.get(selected()!)! : null;
   if (def && !project.view.shows(def)) tests.checked = project.view.includeTests = true;
   if (remember !== "no") {
-    const place: Place = { project: current, source: project.source, name: project.name, trail };
+    const place: Place = { project: current, source: project.source, name: project.name, trail, mode };
     history[remember === "push" ? "pushState" : "replaceState"](place, "", address());
   }
-  document.title = `${def ? `${def.name} · ` : ""}${project.name} · Whocalls`;
+  document.title = `${def ? `${def.name} · ` : ""}${project.name} · Hopline`;
   search.value = "";
   showResults(false);
   draw();
@@ -144,22 +205,27 @@ function visit(next: string[], remember: "push" | "replace" | "no") {
     if (offset < 0 || offset > list.clientHeight - 40) list.scrollTop += offset - list.clientHeight / 2;
   }
   scrollTo({ top: 0 });
-  if (usedKeyboard && !start.open) byId("details").querySelector("h2")?.focus({ preventScroll: true });
+  if (start.open) return;
+  const missing = byId("details").querySelector<HTMLInputElement>(".picker .missing");
+  if (missing && matchMedia("(hover: hover)").matches) missing.focus({ preventScroll: true });
+  else if (usedKeyboard) byId("details").querySelector("h2")?.focus({ preventScroll: true });
 }
 
-function select(id: string | null) {
+const select = (id: string | null) => show(id, STOP);
+
+function show(id: string | null, next: Mode) {
   if (!view()) return;
   say("");
   const seen = id ? trail.indexOf(id) : -1;
   // Going to a stop that is already on the trail goes back to it.
-  visit(!id ? [] : seen >= 0 ? trail.slice(0, seen + 1) : [...trail, id].slice(-MAX_TRAIL), "push");
+  visit({ trail: !id ? [] : seen >= 0 ? trail.slice(0, seen + 1) : [...trail, id].slice(-MAX_TRAIL), mode: next }, "push");
 }
 
 /** Resolves an id from an address, where line numbers may be left out. */
 const findId = (project: ProjectView, wanted: string) =>
   [...project.graph.defs.keys()].find((id) => id === wanted || id.startsWith(`${wanted}@`));
 
-async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: string[] = [], remember: "push" | "replace" = "push") {
+async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: Spot = { trail: [], mode: STOP }, remember: "push" | "replace" = "push") {
   const turn = ++loading;
   try {
     const project = await load();
@@ -173,17 +239,17 @@ async function open(source: Place["source"], load: () => Promise<Project | null>
     current = `${performance.timeOrigin}-${turn}`;
     const opened = new ProjectView(graph, project.files);
     opened.includeTests = tests.checked;
-    projects.set(current, { view: opened, name: project.name, source });
+    projects.set(current, { view: opened, name: project.name, source, tour: planTour(opened) });
     say(project.note ?? "");
-    visit(wanted.map((id) => findId(opened, id)).filter((id) => id !== undefined), remember);
+    visit(wanted, remember);
   } catch (error) {
     if (turn === loading) say(error instanceof Error ? error.message : "Something went wrong while loading.", true);
   }
 }
 
-const openExample = (wanted = [EXAMPLE_START], remember: "push" | "replace" = "push") =>
+const openExample = (wanted = EXAMPLE_START, remember: "push" | "replace" = "push") =>
   open("example", async () => example, wanted, remember);
-const openRepo = (repo: string, wanted: string[] = [], remember: "push" | "replace" = "push") =>
+const openRepo = (repo: string, wanted?: Spot, remember: "push" | "replace" = "push") =>
   open("repo", () => loadRepo(repo, say), wanted, remember);
 
 function saveLevel() {
@@ -204,7 +270,7 @@ function setLevel(next: Level) {
 function applyLevel() {
   const words = WORDS[level];
   search.placeholder = search.ariaLabel = words.search;
-  byId("overview").textContent = words.allFiles;
+  for (const [id, text] of [["overview", words.allFiles], ["route", words.route], ["tour", words.tour]]) byId(id).querySelector("span")!.textContent = text;
   byId("tests-label").textContent = words.tests;
   byId("depth-label").textContent = words.depth;
   for (const input of document.querySelectorAll<HTMLInputElement>(".levels input, .level-cards input")) input.checked = input.value === level;
@@ -229,7 +295,9 @@ start.onclick = (event) => {
 start.onclose = () => saveLevel();
 byId("open-example").onclick = () => {
   start.close();
-  if (projects.get(current)?.source !== "example") void openExample();
+  const tour: Spot = { trail: [], mode: { t: "tour", at: 0 } };
+  if (projects.get(current)?.source === "example") visit(tour, "push");
+  else void openExample(tour);
 };
 byId("open-folder").onclick = () => {
   if (!canPickFolder()) return byId("folder-input").click();
@@ -254,6 +322,8 @@ byId("repo-form").onsubmit = (event) => {
   void openRepo(repo);
 };
 byId("overview").onclick = () => select(null);
+byId("tour").onclick = () => show(null, { t: "tour", at: 0 });
+byId("route").onclick = () => show(selected(), { t: "route", to: null, pick: 0 });
 depth.onchange = draw;
 byId("zoom-in").onclick = () => map.zoomBy(1.35);
 byId("zoom-out").onclick = () => map.zoomBy(1 / 1.35);
@@ -266,20 +336,14 @@ tests.onchange = () => {
   project.includeTests = tests.checked;
   const visible = trail.filter((id) => project.shows(project.graph.defs.get(id)!));
   const stays = visible.includes(selected()!);
-  visit(stays ? visible : [], "replace");
+  visit(stays ? { trail: visible, mode } : { trail: [], mode: STOP }, "replace");
 };
-/** Arrow keys move through the results, starting from the search box. */
-byId("search").parentElement!.addEventListener("keydown", (event) => {
+search.parentElement!.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     showResults(false);
     search.blur();
   }
-  const items = [...results.querySelectorAll<HTMLButtonElement>("button")];
-  if (event.key === "Enter" && event.target === search) items[0]?.click();
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  event.preventDefault();
-  const next = items.indexOf(event.target as HTMLButtonElement) + (event.key === "ArrowDown" ? 1 : -1);
-  (next < 0 ? search : items[next])?.focus();
+  moveThrough(event, search, results);
 });
 search.parentElement!.addEventListener("focusout", (event) => {
   if (event.relatedTarget && !search.parentElement!.contains(event.relatedTarget as Node)) showResults(false);
@@ -298,13 +362,12 @@ addEventListener("keydown", (event) => {
 
 /** Opens the project that a history entry belongs to, if the browser can get to it again. */
 function restore(place: Place | null) {
-  const hash = decodeURIComponent(location.hash.slice(1));
-  const wanted = place?.trail.length ? place.trail : hash ? [hash] : [];
+  const wanted = place ?? readAddress();
   const repo = parseRepo(new URLSearchParams(location.search).get("repo") ?? "");
   if (repo) return openRepo(repo, wanted, "replace");
-  if (place?.source !== "folder") return openExample(place || hash ? wanted : undefined, "replace");
+  if (place?.source !== "folder") return openExample(place || location.hash ? wanted : undefined, "replace");
   return openExample(undefined, "replace").then(() =>
-    say(`Browsers can’t reopen a folder by themselves. Use “Open project” to open ${place.name} again.`));
+    say(`Browsers can’t reopen a folder by themselves. Use “Open a project” to open ${place.name} again.`));
 }
 
 addEventListener("popstate", (event) => {
@@ -314,11 +377,10 @@ addEventListener("popstate", (event) => {
     loading++; // Drop anything that is still loading.
     current = place.project;
     projects.get(current)!.view.includeTests = tests.checked;
-    visit(place.trail, "no");
+    visit(place, "no");
   } else if (!place && view()) {
     // The address was edited by hand.
-    const id = findId(view()!, decodeURIComponent(location.hash.slice(1)));
-    visit(id ? [id] : [], "replace");
+    visit(readAddress(), "replace");
   } else void restore(place);
 });
 

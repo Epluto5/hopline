@@ -76,6 +76,17 @@ export class FileBuilder {
     if (headType) call.headType = headType;
     this.file.calls.push(call);
   }
+
+  /** Records a plain name used as a value, which matters if it turns out to be a function. */
+  handoff(path: string[], node: Node, ctx: Context) {
+    if (path.includes("?")) return;
+    this.file.calls.push({ from: ctx.owner, path, scope: ctx.scope, line: line(node), handoff: true });
+  }
+}
+
+/** Give a variable the meaning of the name it is set to, unless it already has one. */
+export function bindRef(scope: Scope, name: string, path: string[]) {
+  if (!scope.names.has(name)) scope.names.set(name, { t: "ref", ref: { path, scope } });
 }
 
 /** Record a variable without hiding a function or import already known by that name. */

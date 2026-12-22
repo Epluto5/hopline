@@ -1,4 +1,5 @@
-import type { Binding, Call, CodeGraph, Def, Edge, ImportRef, ParsedFile, Scope, TypeRef } from "./model";
+import type { SourceFile } from "./analyze";
+import type { Binding, Call, CodeGraph, Def, Edge, ImportRef, Member, ParsedFile, Scope, TypeRef } from "./model";
 import { ModuleFinder } from "./modules";
 
 type Value =
@@ -6,7 +7,7 @@ type Value =
   | { t: "instance"; cls: Def }
   | { t: "super"; cls: Def }
   | { t: "module"; file: ParsedFile }
-  | { t: "object"; members: Map<string, Def> }
+  | { t: "object"; members: Map<string, Member> }
   /** Outside the project: a library, or a language built-in. */
   | { t: "external" }
   | { t: "unknown" };
@@ -29,9 +30,9 @@ export function isTestFile(path: string): boolean {
 }
 
 /** Links every call to the definition it reaches. */
-export function buildGraph(files: ParsedFile[]): CodeGraph {
+export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): CodeGraph {
   const byPath = new Map(files.map((f) => [f.path, f]));
-  const finder = new ModuleFinder(byPath.keys());
+  const finder = new ModuleFinder(byPath.keys(), configs);
   const fileOf = new Map(files.map((f) => [f.scope, f]));
 
   const methodsByName = new Map<string, Def[]>();
@@ -76,6 +77,10 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
         return { t: "instance", cls: binding.cls };
       case "import":
         return importValue(binding.ref, file, depth);
+      case "ref": {
+        const value = lookup(binding.ref.path, binding.ref.scope, depth + 1);
+        return value.t === "external" ? UNKNOWN : value;
+      }
       case "local":
         return binding.type ? instanceOf(binding.type, depth + 1) : UNKNOWN;
     }
@@ -143,8 +148,9 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
         return inner && inner.t !== "module" ? member(inner, name, depth + 1) : UNKNOWN;
       }
       case "object": {
-        const def = value.members.get(name);
-        return def ? { t: "def", def } : UNKNOWN;
+        const found = value.members.get(name);
+        if (!found) return UNKNOWN;
+        return "path" in found ? lookup(found.path, found.scope, depth + 1) : { t: "def", def: found };
       }
       case "def":
         return value.def.cls ? classMember(value.def, name, depth) : UNKNOWN;
@@ -198,7 +204,7 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
     return value;
   }
 
-  function target(call: Call): { def: Def; certain: boolean } | "external" | "unplaced" {
+  function target(call: Call): { def: Def; certain: boolean; handoff?: boolean } | "external" | "unplaced" {
     let value: Value;
     if (call.path[0] === "?") {
       value = call.headType ? instanceOf(call.headType, 0) : UNKNOWN;
@@ -209,6 +215,9 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
     for (let i = 0; value.t === "module" && i < MAX_DEPTH; i++) {
       value = exportValue(value.file, "default", 0) ?? UNKNOWN;
     }
+    // Many values are handed over, but only functions can be called later.
+    if (call.handoff) return value.t === "def" && value.def.kind !== "class"
+      ? { def: value.def, certain: true, handoff: !value.def.isProperty } : "external";
     if (value.t === "def") return { def: value.def, certain: true };
     // `cls()` in a class method, or `super()` in a constructor.
     if (value.t === "instance" && call.path.length === 1) return { def: value.cls, certain: true };
@@ -257,11 +266,12 @@ export function buildGraph(files: ParsedFile[]): CodeGraph {
     const key = `${call.from.id}\n${result.def.id}`;
     const existing = seen.get(key);
     if (existing) {
-      existing.lines.push(call.line);
+      if (!existing.lines.includes(call.line)) existing.lines.push(call.line);
       existing.certain ||= result.certain;
+      existing.handoff &&= !!result.handoff;
       continue;
     }
-    const edge: Edge = { from: call.from.id, to: result.def.id, certain: result.certain, lines: [call.line] };
+    const edge: Edge = { from: call.from.id, to: result.def.id, certain: result.certain, handoff: !!result.handoff, lines: [call.line] };
     seen.set(key, edge);
     graph.edges.push(edge);
     push(graph.out, edge.from, edge);
