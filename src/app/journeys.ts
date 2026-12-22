@@ -1,5 +1,5 @@
 import type { Def, Edge } from "../core/model";
-import { isTestFile } from "../core/resolve";
+import { isTestFile, programs } from "../core/resolve";
 import type { ProjectView } from "./state";
 
 /** Everything that runs `id`, directly or through other functions, with how many steps away it is. */
@@ -61,17 +61,23 @@ export function findRoutes(from: string, to: string, view: ProjectView, limit = 
 
 export interface TourStop {
   id: string;
-  /** The first stop starts the most work. The others are what much of the code relies on. */
-  why: "start" | "shared";
-  /** For the first stop: how many functions it sets off. For the others: how many use it. */
+  /**
+   * The first stop starts the most work. A project with a website and a server has two such starts.
+   * The other stops are what much of the code relies on.
+   */
+  why: "start" | "second start" | "shared";
+  /** For a start: how many functions it sets off. For the others: how many use it. */
   count: number;
   /** In how many files those are. */
   files: number;
 }
 
 const MAX_STOPS = 7;
+const FAR = 1e6;
 const MAX_STARTS = 80;
 const MAX_CANDIDATES = 300;
+/** How much a second start has to set off, next to the first one, to be worth a stop. */
+const SECOND_SHARE = 0.25;
 const SIDE_FOLDER = /(^|\/)(examples?|docs?|scripts?|benchmarks?|demos?|fixtures?|tools|website)\/|\.config\.\w+$/;
 const START_NAME = /^(__main__|main|index|app|cli|run|start|serve|server|wsgi_app)(\.\w+)?$/i;
 
@@ -84,21 +90,34 @@ export function planTour(view: ProjectView): TourStop[] {
   const main = inCode.filter((d) => !SIDE_FOLDER.test(d.file));
   const defs = new Set((main.length ? main : inCode).map((d) => d.id));
   const get = (id: string) => view.graph.defs.get(id)!;
-  const callers = (id: string) => (view.graph.in.get(id) ?? []).map((e) => e.from).filter((n) => defs.has(n) && n !== id);
-  const callees = (id: string) => (view.graph.out.get(id) ?? []).map((e) => e.to).filter((n) => defs.has(n) && n !== id);
+  // Loading a file runs its top-level code, so a file also sets off the files it loads.
+  const loadedBy = new Map<string, string[]>();
+  for (const [file, targets] of view.graph.imports) for (const t of targets) loadedBy.set(t, [...(loadedBy.get(t) ?? []), file]);
+  const isFile = (id: string) => get(id).kind === "module";
+  const others = (id: string, ids: string[]) => ids.filter((n) => defs.has(n) && n !== id);
+  const callers = (id: string) => others(id, (view.graph.in.get(id) ?? []).map((e) => e.from));
+  const callees = (id: string) => others(id, (view.graph.out.get(id) ?? []).map((e) => e.to));
+  const setsOff = (id: string) => (isFile(id) ? [...callees(id), ...others(id, view.graph.imports.get(id) ?? [])] : callees(id));
+  const setOffBy = (id: string) => (isFile(id) ? others(id, loadedBy.get(id) ?? []) : callers(id));
+  /** The functions that a start leads to. */
+  const reach = (id: string) => new Map([...spread(id, setsOff)].filter(([n]) => !isFile(n)));
   const filesOf = (ids: string[]) => new Set(ids.map((n) => get(n).file)).size;
 
-  const working = [...defs].filter((id) => callees(id).length);
-  const unused = working.filter((id) => !callers(id).length);
+  const working = [...defs].filter((id) => setsOff(id).length);
+  const unused = working.filter((id) => !setOffBy(id).length);
   /** Python calls `__init_subclass__` and the like by itself, so they say little about where the work starts. */
-  const likely = (id: string) => (get(id).doc ? 1.3 : 1) * (get(id).kind === "module" ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
+  const likely = (id: string) => (get(id).doc ? 1.3 : 1) * (isFile(id) && !START_NAME.test(get(id).name) ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
   const starts = (unused.length ? unused : working)
-    .sort((a, b) => likely(b) - likely(a) || callees(b).length - callees(a).length)
+    .sort((a, b) => likely(b) - likely(a) || setsOff(b).length - setsOff(a).length)
     .slice(0, MAX_STARTS)
-    .map((id) => ({ id, reached: spread(id, callees) }))
+    .map((id) => ({ id, reached: reach(id) }))
+    .filter((s) => s.reached.size)
     .sort((a, b) => b.reached.size * likely(b.id) - a.reached.size * likely(a.id));
   if (!starts.length) return [];
   const { id: start, reached } = starts[0];
+  // A server and its website don't load each other, so each has a start of its own.
+  const programOf = programs(view.graph.imports);
+  const second = starts.find((s) => programOf(get(s.id).file) !== programOf(get(start).file) && s.reached.size >= reached.size * SECOND_SHARE);
 
   // Small helpers are used everywhere but explain little. What matters both has users and gets work done.
   const weigh = (def: Def) => {
@@ -112,23 +131,28 @@ export function planTour(view: ProjectView): TourStop[] {
     return !!outer && view.defsIn(def.file).some((d) => d.qualname === outer && d.kind !== "class");
   };
   const ranked = [...defs]
-    .filter((id) => id !== start && /function|method/.test(get(id).kind) && callers(id).length)
+    .filter((id) => id !== start && id !== second?.id && /function|method/.test(get(id).kind) && callers(id).length)
     // Following every function's calls takes long in a large project, so look closer at the most used ones only.
     .sort((a, b) => callers(b).length - callers(a).length || a.localeCompare(b))
     .slice(0, MAX_CANDIDATES)
     .filter((id) => !isInner(get(id)))
-    .map((id) => ({ id, weight: weigh(get(id)) * (reached.has(id) ? 1.5 : 1) }))
+    .map((id) => ({ id, weight: weigh(get(id)) * (reached.has(id) || second?.reached.has(id) ? 1.5 : 1) }))
     .sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))
     .map((r) => r.id);
   // One stop per file shows more of the project. Fill up with second ones only if there is room.
-  const seen = new Set([get(start).file]);
+  const seen = new Set([start, second?.id ?? start].map((id) => get(id).file));
   const first = ranked.filter((id) => !seen.has(get(id).file) && seen.add(get(id).file));
-  const picked = [...new Set([...first, ...ranked])].slice(0, MAX_STOPS - 1);
-  const distance = (id: string) => reached.get(id) ?? Infinity;
-  picked.sort((a, b) => (distance(a) === distance(b) ? 0 : distance(a) - distance(b)));
+  const picked = [...new Set([...first, ...ranked])].slice(0, MAX_STOPS - (second ? 2 : 1));
+  // First what the first start leads to, from near to far, then the same for the second one.
+  const distance = (id: string) => reached.get(id) ?? FAR + (second?.reached.get(id) ?? FAR);
+  picked.sort((a, b) => distance(a) - distance(b));
+  const shared = (ids: string[]) => ids.map((id): TourStop => ({ id, why: "shared", count: new Set(callers(id)).size, files: filesOf(callers(id)) }));
+  const near = second ? picked.filter((id) => reached.has(id)) : picked;
 
   return [
     { id: start, why: "start", count: reached.size, files: filesOf([...reached.keys()]) },
-    ...picked.map((id): TourStop => ({ id, why: "shared", count: new Set(callers(id)).size, files: filesOf(callers(id)) })),
+    ...shared(near),
+    ...(second ? [{ id: second.id, why: "second start" as const, count: second.reached.size, files: filesOf([...second.reached.keys()]) }] : []),
+    ...shared(picked.filter((id) => !near.includes(id))),
   ];
 }

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { isTestFile } from "../src/core/resolve";
 import { graphOf, links } from "./helpers";
 
 test("follows ES module imports, renames and re-exports", async () => {
@@ -160,4 +161,74 @@ test("follows tsconfig paths and packages in the same repository", async () => {
     "packages/app/main.ts:run -> packages/core/src/inner/deep.ts:deep",
     "packages/app/main.ts:run -> web/ui/box.ts:box",
   ]);
+});
+
+test("follows modules that are loaded inside the code", async () => {
+  const g = await graphOf({
+    "db.js": "exports.save = () => {};\nexports.load = () => {};\nmodule.exports.close = () => {};\n",
+    "page.js": "export default function Page() {}\nexport function Extra() {}\n",
+    "app.js": [
+      'function a() { require("./db").save(); }',
+      'function b() { const { load: get } = require("./db"); get(); }',
+      "let db;",
+      'function c() { db = db || require("./db"); }',
+      'function d() { db ??= require("./db"); db.close(); }',
+      'async function e() { (await import("./db")).save(); }',
+      'const f = () => import("./db").then(({ load }) => load());',
+      'const Page = lazy(() => import("./page"));',
+      'const Extra = lazy(() => import("./page").then((m) => ({ default: m.Extra })));',
+      'const save = require("./db").save;',
+      "function g() { save(); }",
+      'const lazyDb = () => require("./db");',
+      "function h() { lazyDb().save(); const it = lazyDb(); it.close(); lazyDb().other().load(); }",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual([
+    "app.js -> page.js:Extra",
+    "app.js -> page.js:Page",
+    "app.js:a -> db.js:save",
+    "app.js:b -> db.js:load",
+    "app.js:d -> db.js:close",
+    "app.js:e -> db.js:save",
+    "app.js:f -> db.js:load",
+    "app.js:g -> db.js:save",
+    "app.js:h -> app.js:lazyDb",
+    "app.js:h -> db.js:close",
+    "app.js:h -> db.js:save",
+  ]);
+  expect(g.imports.get("app.js")!.sort()).toEqual(["db.js", "page.js"]);
+});
+
+test("sees through wrappers around a function", async () => {
+  const g = await graphOf({
+    "a.js": [
+      "const move = db.transaction((id) => { log(id); });",
+      "function run() { move.immediate(1); later(); }",
+      "const later = debounce(log, 100);",
+      "async function read() { const rows = await db.transaction(async (tx) => { log(tx); }); rows(); }",
+      "function log() {}",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual(["a.js -> a.js:log", "a.js:move -> a.js:log", "a.js:read -> a.js:log", "a.js:run -> a.js:log", "a.js:run -> a.js:move"]);
+});
+
+test("guesses only when the object could be there", async () => {
+  const g = await graphOf({
+    "web/main.js": 'import { client } from "./client";\nfunction show(it) { it.refresh(); it.reload(); }\n',
+    "web/client.js": "export const client = { refresh() {} };\n",
+    "server.js": [
+      'const express = require("express");',
+      "const router = express.Router();",
+      "router.refresh();",
+      "express.Router().refresh();",
+      '"text".refresh();',
+      "function handle(it) { it.refresh(); }",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual(["web/main.js:show -> web/client.js:client.refresh ?"]);
+});
+
+test("recognizes tests by their names", () => {
+  for (const path of ["a/x.unit.js", "x.spec.ts", "e2e/login.js", "x-test.js", "test.js", "test-login.mjs", "tests/a.py"]) expect(isTestFile(path), path).toBe(true);
+  for (const path of ["contest.js", "latest.ts", "unit.js", "testing.py", "attest/a.js"]) expect(isTestFile(path), path).toBe(false);
 });

@@ -352,9 +352,11 @@ export function renderTour(root: HTMLElement, view: ProjectView, tour: TourStop[
   const { why, count, files } = tour[at];
   const go = (n: number) => show(null, { t: "tour", at: n });
   const unit = plural(count, level === "beginner" ? "other piece" : "other function");
-  const text = why === "start"
-    ? level === "pro" ? `Likely entry point: no callers in the core code, reaches ${count} functions in ${plural(files, "file")}.`
-      : `${level === "beginner" ? "The program most likely starts here." : "This is most likely the main entry point."} It sets off ${unit}, in ${plural(files, "file")}.`
+  const isFirst = why === "start";
+  const text = why !== "shared"
+    ? level === "pro" ? `${isFirst ? "Likely entry point" : "Entry point of a separate program"}: no callers in the core code, reaches ${count} functions in ${plural(files, "file")}.`
+      : `${!isFirst ? "Another part of the project starts here, separate from the first."
+        : level === "beginner" ? "The program most likely starts here." : "This is most likely the main entry point."} It sets off ${unit}, in ${plural(files, "file")}.`
     : level === "pro" ? `Fan-in ${count}, from ${plural(files, "file")}.`
     : `${unit[0].toUpperCase() + unit.slice(1)} in ${plural(files, "file")} ${count === 1 ? "relies" : "rely"} on this one, so it’s worth knowing early.`;
   const last = at === tour.length - 1;

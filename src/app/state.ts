@@ -101,12 +101,16 @@ export class ProjectView {
   search(query: string, limit: number): Def[] {
     const q = squash(query);
     if (!q) return [];
+    const words = query.split(/[\s_\-]+/).map(squash).filter(Boolean);
+    const hasAll = (text: string) => words.length > 1 && words.every((w) => text.includes(w));
     const scored: [number, Def][] = [];
     for (const def of this.graph.defs.values()) {
       if (!this.shows(def)) continue;
       const name = squash(def.name);
       const score = squash(def.qualname) === q ? 0 : name === q ? 1 : name.startsWith(q) ? 2 : name.includes(q) ? 3
-        : squash(`${def.file}${def.qualname}`).includes(q) ? 4 : def.doc && squash(def.doc).includes(q) ? 5 : -1;
+        : squash(`${def.file}${def.qualname}`).includes(q) ? 4 : def.doc && squash(def.doc).includes(q) ? 5
+        // The words can be apart: "send email" finds `sendOrderEmail`.
+        : hasAll(name) ? 3 : hasAll(squash(`${def.file}${def.qualname}`)) ? 4 : hasAll(squash(`${def.file}${def.qualname}${def.doc ?? ""}`)) ? 6 : -1;
       if (score >= 0) scored.push([score, def]);
     }
     scored.sort((a, b) => a[0] - b[0] || a[1].name.length - b[1].name.length || a[1].id.localeCompare(b[1].id));

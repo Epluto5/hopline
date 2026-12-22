@@ -90,6 +90,7 @@ test("gives files on the map different colors, and the rest a neutral one", asyn
 test("finds names without knowing how they are spelled", async () => {
   const view = await project({ "a.py": 'def url_for(): pass\ndef build_url_forms():\n    """Makes a form."""\n' });
   expect(view.search("url for", 5).map((d) => d.name)).toEqual(["url_for", "build_url_forms"]);
+  expect(view.search("form build", 5).map((d) => d.name)).toEqual(["build_url_forms"]);
   expect(view.search("makes a", 5).map((d) => d.name)).toEqual(["build_url_forms"]);
 });
 

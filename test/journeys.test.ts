@@ -54,3 +54,16 @@ test("starts the tour where the work starts, and leaves out tests and examples",
   expect(tour[0]).toMatchObject({ why: "start", count: 4, files: 2 });
   expect(planTour((await project({ "a.py": "x = 1\n" })).view)).toEqual([]);
 });
+
+test("starts at the file that loads the rest, and visits a separate server too", async () => {
+  const { view } = await project({
+    "web/main.js": 'import { App } from "./App";\nrender(App());\n',
+    "web/App.js": 'const Home = lazy(() => import("./Home"));\nexport function App() { menu(); return Home; }\nfunction menu() { item(); item(); }\nfunction item() {}\n',
+    "web/Home.js": "export default function Home() { title(); }\nfunction title() {}\n",
+    "server/index.js": 'const routes = require("./routes");\nroutes.listen();\n',
+    "server/routes.js": 'const { save } = require("./db");\nrouter.post("/", () => { save(); });\n',
+    "server/db.js": "exports.save = () => { check(); };\nfunction check() {}\n",
+  });
+  const starts = planTour(view).filter((s) => s.why !== "shared").map((s) => `${s.why}: ${s.id} ${s.count}`);
+  expect(starts).toEqual(["start: web/main.js 5", "second start: server/index.js 2"]);
+});

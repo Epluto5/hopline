@@ -1,5 +1,5 @@
 import type { SourceFile } from "./analyze";
-import type { Binding, Call, CodeGraph, Def, Edge, ImportRef, Member, ParsedFile, Scope, TypeRef } from "./model";
+import type { Binding, Call, CodeGraph, Def, Edge, ImportRef, Member, Origin, ParsedFile, Scope, TypeRef } from "./model";
 import { ModuleFinder } from "./modules";
 
 type Value =
@@ -18,15 +18,35 @@ const MAX_DEPTH = 12;
 
 /** Methods of built-in types. A project method with the same name is no evidence of a link. */
 const BUILTIN_METHODS = new Set(
-  ("add append apply bind call catch clear close concat copy count decode delete encode endswith entries every exec " +
-    "extend filter finally find findIndex flat flatMap flush forEach format get has includes index indexOf insert items " +
-    "join keys length log lower lstrip map match open pop push read readline reduce remove replace reverse rstrip " +
-    "search set setdefault shift slice some sort splice split start startswith stop strip test then toString trim " +
+  ("add append apply bind blur call catch clear click close concat copy count decode delete encode endswith entries every exec " +
+    "extend filter finally find findIndex flat flatMap flush focus forEach format get has includes index indexOf insert items " +
+    "join keys length log lower lstrip map match off on once open parse patch pop post push put query read readline reduce remove replace reverse rstrip " +
+    "search select set setdefault shift slice some sort splice split start startswith stop strip test then toString trim " +
     "update upper values write").split(" "),
 );
 
 export function isTestFile(path: string): boolean {
-  return /(^|\/)(tests?|__tests__|spec)\/|(^|\/)(test_[^/]*|conftest)\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
+  return /(^|\/)(tests?|__tests__|__mocks__|specs?|e2e|cypress|playwright)\/|(^|\/)(test_[^/]*|conftest)\.py$|_test\.py$/.test(path)
+    || /(\.(test|spec|unit|integration|int|e2e|cy)|[-_]test|(^|\/)tests?([-_][^/]*)?)\.[cm]?[jt]sx?$/.test(path);
+}
+
+/**
+ * Splits a project into programs: groups of files that load each other. Returns the group of a file.
+ * Tests don't count, because one test can load both a web page and its server.
+ */
+export function programs(imports: Map<string, string[]>): (file: string) => string {
+  const parent = new Map<string, string>();
+  const top = (file: string): string => {
+    let at = file;
+    while (parent.has(at)) at = parent.get(at)!;
+    if (at !== file) parent.set(file, at);
+    return at;
+  };
+  for (const [file, targets] of imports) {
+    if (isTestFile(file)) continue;
+    for (const target of targets) if (top(target) !== top(file)) parent.set(top(target), top(file));
+  }
+  return top;
 }
 
 /** Links every call to the definition it reaches. */
@@ -34,6 +54,10 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
   const byPath = new Map(files.map((f) => [f.path, f]));
   const finder = new ModuleFinder(byPath.keys(), configs);
   const fileOf = new Map(files.map((f) => [f.scope, f]));
+
+  const imports = new Map(files.map((f) => [f.path, [...new Set([...f.imports].map((s) => finder.find(f.path, s)))]
+    .filter((p) => p !== null && p !== undefined && p !== f.path) as string[]]));
+  const programOf = programs(imports);
 
   const methodsByName = new Map<string, Def[]>();
   for (const file of files) {
@@ -82,7 +106,8 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
         return value.t === "external" ? UNKNOWN : value;
       }
       case "local":
-        return binding.type ? instanceOf(binding.type, depth + 1) : UNKNOWN;
+        if (binding.type) return instanceOf(binding.type, depth + 1);
+        return binding.from ? resultOf(binding.from, depth + 1) : UNKNOWN;
     }
   }
 
@@ -115,6 +140,15 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     // `Session()` from a library makes a library object, but `current.get()` could return anything.
     const isClass = /^[A-Z]/.test(type.path[type.path.length - 1]);
     return value.t === "external" && isClass ? EXTERNAL : UNKNOWN;
+  }
+
+  /** What comes out of calling a function. A library's function gives something of that library. */
+  function resultOf(origin: Origin, depth: number): Value {
+    let value = lookup(origin.path, origin.scope, depth);
+    if (value.t === "module") value = exportValue(value.file, "default", depth + 1) ?? UNKNOWN;
+    if (value.t === "external") return EXTERNAL;
+    const result = value.t === "def" && origin.direct ? value.def.result : undefined;
+    return result ? lookup(result.path, result.scope, depth + 1) : UNKNOWN;
   }
 
   function classMember(cls: Def, name: string, depth: number, skipOwn = false): Value {
@@ -170,6 +204,8 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
       if (!s?.thisClass) return UNKNOWN;
       return { t: name === "this" ? "instance" : "super", cls: s.thisClass };
     }
+    const source = name.match(/^require\((.*)\)$/)?.[1];
+    if (source !== undefined) return importValue({ source, imported: "*" }, fileFor(scope), depth);
     for (let s: Scope | null = scope; s; s = s.parent) {
       // Methods don't see names from their class body without `self.` or `this.`.
       if (s.kind === "class" && s !== scope) continue;
@@ -207,7 +243,9 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
   function target(call: Call): { def: Def; certain: boolean; handoff?: boolean } | "external" | "unplaced" {
     let value: Value;
     if (call.path[0] === "?") {
-      value = call.headType ? instanceOf(call.headType, 0) : UNKNOWN;
+      const { headType, headFrom } = call;
+      value = headType ? instanceOf(headType, 0)
+        : headFrom ? resultOf(headFrom, 0) : UNKNOWN;
       for (const name of call.path.slice(1)) value = member(value, name, 0);
     } else value = lookup(call.path, call.scope);
 
@@ -231,7 +269,9 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     const name = call.path[call.path.length - 1];
     if (call.path.length === 1) return name === "?" ? "external" : "unplaced";
     if (BUILTIN_METHODS.has(name)) return "external";
-    const candidates = methodsByName.get(name) ?? [];
+    // An object can only get here from code that runs in the same program, so not from a web page to its server.
+    const candidates = (methodsByName.get(name) ?? [])
+      .filter((d) => isTestFile(call.from.file) || programOf(d.file) === programOf(call.from.file));
     const outsideTests = candidates.filter((d) => !isTestFile(d.file));
     if (outsideTests.length === 1) return { def: outsideTests[0], certain: false };
     // Only tests call helpers that are defined in tests.
@@ -247,6 +287,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     in: new Map(),
     unplaced: new Map(),
     files: files.map((f) => f.path).sort(),
+    imports,
     filesWithErrors: files.filter((f) => f.hasSyntaxErrors).map((f) => f.path),
   };
   const seen = new Map<string, Edge>();
@@ -260,7 +301,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     const result = target(call);
     if (result === "external") continue;
     if (result === "unplaced") {
-      push(graph.unplaced, call.from.id, { name: call.path.filter((p) => p !== "?").join("."), line: call.line });
+      push(graph.unplaced, call.from.id, { name: call.path.filter((p) => !/[?(]/.test(p)).join("."), line: call.line });
       continue;
     }
     const key = `${call.from.id}\n${result.def.id}`;

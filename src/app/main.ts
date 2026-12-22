@@ -10,6 +10,7 @@ import type { LanguageId } from "../core/languages";
 import { byId, h, plural } from "./dom";
 import { example } from "./example";
 import { findRoutes, planTour, type TourStop } from "./journeys";
+import { keepFolder, keptFolder } from "./keep";
 import { canPickFolder, fromFileInput, loadRepo, parseRepo, pickFolder, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
 import {
@@ -225,7 +226,7 @@ function show(id: string | null, next: Mode) {
 const findId = (project: ProjectView, wanted: string) =>
   [...project.graph.defs.keys()].find((id) => id === wanted || id.startsWith(`${wanted}@`));
 
-async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: Spot = { trail: [], mode: STOP }, remember: "push" | "replace" = "push") {
+async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: Spot = { trail: [], mode: STOP }, remember: "push" | "replace" = "push", key?: string) {
   const turn = ++loading;
   try {
     const project = await load();
@@ -236,7 +237,8 @@ async function open(source: Place["source"], load: () => Promise<Project | null>
     });
     await fontsReady();
     if (turn !== loading) return;
-    current = `${performance.timeOrigin}-${turn}`;
+    current = key ?? `${performance.timeOrigin}-${turn}`;
+    if (source === "folder" && !key) void keepFolder(current, project);
     const opened = new ProjectView(graph, project.files);
     opened.includeTests = tests.checked;
     projects.set(current, { view: opened, name: project.name, source, tour: planTour(opened) });
@@ -361,13 +363,17 @@ addEventListener("keydown", (event) => {
 });
 
 /** Opens the project that a history entry belongs to, if the browser can get to it again. */
-function restore(place: Place | null) {
+async function restore(place: Place | null) {
   const wanted = place ?? readAddress();
   const repo = parseRepo(new URLSearchParams(location.search).get("repo") ?? "");
   if (repo) return openRepo(repo, wanted, "replace");
   if (place?.source !== "folder") return openExample(place || location.hash ? wanted : undefined, "replace");
-  return openExample(undefined, "replace").then(() =>
-    say(`Browsers can’t reopen a folder by themselves. Use “Open a project” to open ${place.name} again.`));
+  const turn = ++loading;
+  const kept = await keptFolder(place.project);
+  if (turn !== loading) return;
+  if (kept) return open("folder", async () => kept, place, "replace", place.project);
+  await openExample(undefined, "replace");
+  say(`Browsers can’t reopen a folder by themselves. Use “Open a project” to open ${place.name} again.`);
 }
 
 addEventListener("popstate", (event) => {
@@ -387,4 +393,5 @@ addEventListener("popstate", (event) => {
 applyLevel();
 const returning = savedLevel() || location.search || location.hash;
 void restore(history.state as Place | null);
+void keptFolder(); // Clears out an old copy.
 if (!returning) openStart();

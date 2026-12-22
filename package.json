@@ -1,6 +1,6 @@
 {
   "name": "hopline",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "See how a program fits together, explained at your level. Runs in your browser.",
   "scripts": {
     "test": "vitest run",

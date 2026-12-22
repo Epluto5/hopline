@@ -108,6 +108,7 @@ export function parsePython(path: string, root: Node): ParsedFile {
     const names = ctx.scope.names;
     if (node.type === "import_statement") {
       for (const child of node.namedChildren) {
+        b.file.imports.add((field(child, "name") ?? child).text);
         if (child.type === "aliased_import") {
           names.set(field(child, "alias")!.text, {
             t: "import", ref: { source: field(child, "name")!.text, imported: "*" },
@@ -121,8 +122,12 @@ export function parsePython(path: string, root: Node): ParsedFile {
     }
     const moduleNode = field(node, "module_name")!;
     const source = moduleNode.text;
+    b.file.imports.add(source);
     for (const child of node.namedChildren) {
       if (child.id === moduleNode.id) continue;
+      // `from package import module`
+      const name = (field(child, "name") ?? child).text;
+      b.file.imports.add(source.endsWith(".") ? source + name : `${source}.${name}`);
       if (child.type === "wildcard_import") b.file.starExports.push(source);
       else if (child.type === "aliased_import") {
         names.set(field(child, "alias")!.text, {

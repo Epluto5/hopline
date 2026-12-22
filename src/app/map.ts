@@ -311,7 +311,9 @@ export class CallMap {
     }
     const pad = 32;
     const zoom = Math.min(1.1, (width - pad * 2) / w, (height - pad * 2) / h);
-    if (!everything && zoom < READABLE_ZOOM) {
+    // What a change affects can be anywhere, so show all of it.
+    const showAll = everything || (this.scene.t === "files" && !!this.scene.changed);
+    if (!showAll && zoom < READABLE_ZOOM) {
       const z = READABLE_ZOOM;
       // Center the whole, but keep the chosen function, at 0,0, well inside. Without one, start at the top.
       const inside = (at: number, size: number) => (this.focus ? Math.min(size * 0.7, Math.max(size * 0.3, at)) : at);

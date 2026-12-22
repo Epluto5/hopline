@@ -12,6 +12,8 @@ export interface Def {
   startLine: number;
   endLine: number;
   cls?: ClassInfo;
+  /** The name of what it returns, when that is all it can return: `const db = () => require("./db")`. */
+  result?: TypeRef;
   /** Runs when it is read, without parentheses. */
   isProperty?: boolean;
   /** For functions and methods. */
@@ -74,6 +76,15 @@ export interface TypeRef {
   scope: Scope;
 }
 
+/** How a dotted name starts when its head is a whole module: `require("./db").save`. */
+export const moduleName = (source: string) => `require(${source})`;
+
+/** The function that a value comes from. */
+export interface Origin extends TypeRef {
+  /** The value is what the function returned, not something reached from there. */
+  direct: boolean;
+}
+
 export interface ImportRef {
   source: string;
   /** Name in the other module, "default", or "*" for the whole module. */
@@ -90,7 +101,8 @@ export type Binding =
   | { t: "object"; members: Map<string, Member> }
   /** Another name for something: `const save = api.save`. */
   | { t: "ref"; ref: TypeRef }
-  | { t: "local"; type?: TypeRef };
+  /** `from` names the function whose result this is: `const router = express.Router()`. */
+  | { t: "local"; type?: TypeRef; from?: Origin };
 
 export interface Scope {
   kind: "module" | "function" | "class";
@@ -106,6 +118,8 @@ export interface Call {
   path: string[];
   /** For `Foo().bar()`, the type of the "?" head. */
   headType?: TypeRef;
+  /** For `make().bar()`, the function that the head comes from. */
+  headFrom?: Origin;
   scope: Scope;
   line: number;
   /** The function is not called here, but handed over to be called later: `button.onclick = save`. */
@@ -121,6 +135,8 @@ export interface ParsedFile {
   /** Exported name to where it comes from, when that differs from the top-level name. */
   exports: Map<string, Binding | { t: "alias"; name: string }>;
   starExports: string[];
+  /** Every module this file loads, as written. */
+  imports: Set<string>;
   hasSyntaxErrors: boolean;
 }
 
@@ -142,5 +158,7 @@ export interface CodeGraph {
   /** Calls that look like project code but could not be linked, by caller. */
   unplaced: Map<string, { name: string; line: number }[]>;
   files: string[];
+  /** The project files that each file loads. */
+  imports: Map<string, string[]>;
   filesWithErrors: string[];
 }

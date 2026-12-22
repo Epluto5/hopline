@@ -53,7 +53,7 @@ export const WORDS: Record<Level, Words> = {
     callers: "Used by",
     callees: "Gets help from",
     noCallers: "Nothing we can see uses this directly. It may be where the program starts, or something else may trigger it.",
-    noCallees: "It does the whole job by itself.",
+    noCallees: "We don’t see it ask any other piece for help.",
     moduleCallers: "This runs by itself when the file is opened.",
     topLevel: "Runs when the file opens",
     likely: "probably",

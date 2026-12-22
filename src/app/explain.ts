@@ -204,7 +204,8 @@ function describeImpact({ direct, indirect, tests }: Reach, level: Level): Expla
   }[level];
   const notes = [];
   if (!direct && !indirect && level !== "pro") notes.push(level === "beginner" ? "Nothing we can see would notice." : "No callers found, as far as we can trace.");
-  if (!tests && level !== "pro") notes.push(level === "beginner" ? "We found no automatic checks for it, so take extra care." : "We found no tests for it.");
+  if (!tests && level !== "pro") notes.push(level === "beginner" ? "We didn’t see an automatic check run it, so take extra care. Checks that work from outside, such as through the website, don’t show up here."
+    : "No tests found that lead to it. Tests that go through a website or a command don’t show up here.");
   return { figures: [direct, indirect, tests].map((n, i) => [n, labels[i]]), note: notes.join(" ") };
 }
 
@@ -224,7 +225,8 @@ export function explain(def: Def, view: ProjectView, level: Level): Explanation 
   if (!facts) {
     const functions = inside.filter((d) => d.kind !== "class").length;
     if (def.kind === "module") {
-      result.details.push(simple ? `This is a file with ${plural(functions, "piece")} inside.` : `A file with ${plural(functions, "function")}.`);
+      result.details.push(!functions ? (simple ? "This file has no pieces of its own. Its code runs when it is opened." : "A file without functions. Its code runs when it is loaded.")
+        : simple ? `This is a file with ${plural(functions, "piece")} inside.` : `A file with ${plural(functions, "function")}.`);
     } else {
       const bases = def.cls!.bases.map((b) => b.path.join("."));
       result.details.push(simple

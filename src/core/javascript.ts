@@ -1,12 +1,18 @@
 import type { Node } from "web-tree-sitter";
 import { bindLocal, bindRef, FileBuilder, newScope, type Context } from "./builder";
-import type { Def, Member, ParsedFile, Scope, TypeRef } from "./model";
+import { moduleName, type Def, type Member, type Origin, type ParsedFile, type Scope, type TypeRef } from "./model";
 
 const field = (node: Node, name: string) => node.childForFieldName(name);
 
 const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "generator_function"]);
-/** Wrappers whose result is still "the function": `const Row = memo(() => ...)`. */
-const FUNCTION_WRAPPERS = /^(React\.)?(memo|forwardRef|useCallback)$|^(observer|debounce|throttle)$/;
+/** Wrappers whose result is still "the function": `const Row = memo(() => ...)`, `const save = db.transaction(() => ...)`. */
+const FUNCTION_WRAPPERS =
+  /^(memo|memoize\w*|forwardRef|useCallback|useEvent|useEffectEvent|useMemoizedFn|observer|debounce|throttle|once|cache|curry|action|transaction|middy|define\w*Handler|(async|catch|with)[A-Z]\w*|wrap([A-Z]\w*)?)$/;
+/** Ways to run a function that is wrapped in a database transaction. */
+const TRANSACTION_MODES = /^(immediate|exclusive|deferred)$/;
+/** Their result may well be something from this project: `Object.create(app)`, `useContext(Api)`. */
+const PASSES_ON = /^(Object|use[A-Z]\w*)$/;
+const LITERALS = new Set(["string", "template_string", "array", "regex", "number"]);
 
 function unwrap(node: Node): Node {
   while (["parenthesized_expression", "non_null_expression", "as_expression", "satisfies_expression", "await_expression"].includes(node.type)) {
@@ -28,6 +34,11 @@ function pathOf(raw: Node): string[] {
     case "nested_type_identifier":
     case "nested_identifier":
       return node.text.split(".");
+    case "call_expression": {
+      // `require("./db").save()` names what it calls as clearly as an import does.
+      const source = moduleSource(node);
+      return [source === null ? "?" : moduleName(source)];
+    }
     default:
       return ["?"];
   }
@@ -83,10 +94,52 @@ const isModuleExports = (node: Node) => node.text === "module.exports";
 
 const unquote = (node: Node) => node.text.slice(1, -1);
 
-function requireSource(node: Node | null): string | null {
-  if (node?.type !== "call_expression" || field(node, "function")?.text !== "require") return null;
+/** The module that `require("./db")` or `await import("./db")` loads. */
+function moduleSource(raw: Node | null): string | null {
+  const node = raw && unwrap(raw);
+  if (node?.type !== "call_expression" || !/^(require|import)$/.test(field(node, "function")!.text)) return null;
   const arg = field(node, "arguments")?.namedChildren[0];
   return arg?.type === "string" ? unquote(arg) : null;
+}
+
+/** The function that the result of a chain of calls comes from: `express.Router` for `express.Router().route("/")`. */
+function originOf(raw: Node | null, scope: Scope): Origin | undefined {
+  let node = raw && unwrap(raw);
+  let direct = true;
+  while (node) {
+    if (LITERALS.has(node.type)) return { path: ["Array"], scope, direct: false };
+    if (node.type === "call_expression") {
+      const path = pathOf(field(node, "function")!);
+      if (!path.includes("?")) return path.some((p) => PASSES_ON.test(p)) ? undefined : { path, scope, direct };
+      direct = false;
+      node = unwrap(field(node, "function")!);
+    } else if (node.type === "member_expression" || node.type === "subscript_expression") {
+      if (node.type === "subscript_expression") direct = false;
+      node = unwrap(field(node, "object")!);
+    } else return undefined;
+  }
+  return undefined;
+}
+
+/** The name of what a function returns, if it has only one way to return. */
+function resultOf(body: Node | null, scope: Scope): TypeRef | undefined {
+  let value = body;
+  if (body?.type === "statement_block") {
+    const last = body.namedChildren[body.namedChildCount - 1];
+    if (last?.type !== "return_statement" || body.text.match(/\breturn\b/g)!.length > 1) return undefined;
+    value = last.namedChildren[0];
+  }
+  return value ? plainType(pathOf(value), scope) : undefined;
+}
+
+/** What a wrapper such as `memo(...)` receives. `await wrapper(...)` is a result, not a function. */
+function wrapped(node: Node): Node[] {
+  if (node.type !== "call_expression" || node.parent?.type === "await_expression") return [];
+  const name = field(node, "function")!.text.split(".").pop()!;
+  if (!FUNCTION_WRAPPERS.test(name)) return [];
+  const args = field(node, "arguments")?.namedChildren ?? [];
+  // Libraries whose transactions take an async function run it at once.
+  return name === "transaction" ? args.filter((a) => a.children[0]?.type !== "async") : args;
 }
 
 /** The function behind a value, looking through wrappers such as `memo(...)`. */
@@ -94,8 +147,9 @@ function functionValue(raw: Node | null): Node | null {
   if (!raw) return null;
   const node = unwrap(raw);
   if (FUNCTION_VALUES.has(node.type)) return node;
-  if (node.type === "call_expression" && FUNCTION_WRAPPERS.test(field(node, "function")!.text)) {
-    return functionValue(field(node, "arguments")?.namedChildren[0] ?? null);
+  for (const arg of wrapped(node)) {
+    const fn = functionValue(arg);
+    if (fn) return fn;
   }
   return null;
 }
@@ -112,7 +166,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   function visitValue(node: Node | null, ctx: Context) {
     if (!node) return;
     const value = unwrap(node);
-    if (value.type === "identifier" || value.type === "shorthand_property_identifier" || value.type === "member_expression") {
+    if (["identifier", "shorthand_property_identifier", "member_expression"].includes(value.type) || moduleSource(value) !== null) {
       b.handoff(pathOf(value), value, ctx);
     }
     visit(value, ctx);
@@ -153,16 +207,37 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     }
   }
 
-  /** Visit a function's parameters and body in a scope of its own. */
-  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | null | undefined) {
+  /** Name a loaded module, or the parts taken from it: `const { save } = require("./db")`. */
+  function bindModule(target: Node, source: string, scope: Scope) {
+    b.file.imports.add(source);
+    if (target.type === "identifier") scope.names.set(target.text, { t: "import", ref: { source, imported: "*" } });
+    else if (target.type === "required_parameter") bindModule(field(target, "pattern")!, source, scope);
+    else {
+      for (const child of target.namedChildren) {
+        const isPair = child.type === "pair_pattern";
+        const local = isPair ? field(child, "value")! : child;
+        const name = field(local, "left") ?? local;
+        const imported = isPair ? field(child, "key")! : name;
+        scope.names.set(name.text, { t: "import", ref: { source, imported: imported.text } });
+      }
+    }
+  }
+
+  /** Visit a function's parameters and body in a scope of its own. `source` is the module that it receives, if any. */
+  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | null | undefined, source?: string) {
     const inner: Context = {
       scope: newScope("function", ctx.scope, thisClass),
       owner,
       prefix: owner === ctx.owner ? ctx.prefix : [...ctx.prefix, owner.name],
     };
-    bindPattern(field(fn, "parameter"), inner);
-    for (const param of field(fn, "parameters")?.namedChildren ?? []) bindPattern(param, inner);
+    const single = field(fn, "parameter");
+    const params = single ? [single] : field(fn, "parameters")?.namedChildren ?? [];
+    for (const param of params) {
+      if (source !== undefined && param === params[0]) bindModule(param, source, inner.scope);
+      else bindPattern(param, inner);
+    }
     const body = field(fn, "body");
+    if (owner !== ctx.owner) owner.result = resultOf(body, inner.scope);
     if (body) visit(body, inner);
   }
 
@@ -237,21 +312,10 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     const target = field(node, "name")!;
     const written = field(node, "value");
     const { targets, value } = written ? assignmentChain(written) : { targets: [], value: null };
-    const source = requireSource(value);
+    const source = moduleSource(value);
     const names = ctx.scope.names;
 
-    if (source !== null) {
-      if (target.type === "identifier") {
-        names.set(target.text, { t: "import", ref: { source, imported: "*" } });
-      } else {
-        for (const child of target.namedChildren) {
-          const imported = child.type === "pair_pattern" ? field(child, "key")! : child;
-          const local = child.type === "pair_pattern" ? field(child, "value")! : child;
-          names.set(local.text, { t: "import", ref: { source, imported: imported.text } });
-        }
-      }
-      return;
-    }
+    if (source !== null) return bindModule(target, source, ctx.scope);
     if (target.type !== "identifier") {
       bindPattern(target, ctx);
       if (value) visit(value, ctx);
@@ -272,9 +336,15 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       else bindLocal(ctx.scope, name);
     } else {
       const type = annotationType(field(node, "type"), ctx.scope) ?? newType(value, ctx.scope);
-      const path = value ? pathOf(value) : ["?"];
+      // `const save = debounce(saveNow)` is another way to call saveNow.
+      const path = value ? pathOf(wrapped(value)[0] ?? value) : ["?"];
       if (!type && !path.includes("?")) bindRef(ctx.scope, name, path);
-      else bindLocal(ctx.scope, name, type);
+      else {
+        const from = originOf(value, ctx.scope);
+        // In `const user = db().user`, db doesn't return the user itself.
+        if (from && unwrap(value!).type !== "call_expression") from.direct = false;
+        bindLocal(ctx.scope, name, type, from);
+      }
       if (value) visit(value, ctx);
     }
   }
@@ -326,7 +396,8 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     }
 
     if (targets.some(isModuleExports)) {
-      const source = requireSource(value);
+      const source = moduleSource(value);
+      if (source !== null) b.file.imports.add(source);
       if (source !== null) exports.set("default", { t: "import", ref: { source, imported: "*" } });
       else if (value.type === "identifier") exports.set("default", { t: "alias", name: value.text });
       else if (value.type === "class") {
@@ -350,10 +421,20 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         if (type && attrs && !attrs.has(name)) attrs.set(name, type);
       }
     }
-    for (const target of targets) visit(target, ctx);
+    for (const target of targets) {
+      visit(target, ctx);
+      bindLater(target, value, ctx);
+    }
     // Exporting a function doesn't use it.
     if (paths.some((p) => p[0] === "exports" || p[0] === "module")) visit(value, ctx);
     else visitValue(value, ctx);
+  }
+
+  /** `let db; function open() { db = require("./db"); }` */
+  function bindLater(target: Node, value: Node, ctx: Context) {
+    const source = moduleSource(value);
+    const scope = target.type === "identifier" ? scopeOf(target.text, ctx.scope) : null;
+    if (source !== null && scope?.names.get(target.text)?.t === "local") bindModule(target, source, scope);
   }
 
   /** `this.db = db`, where `db` is a parameter with a written type. */
@@ -370,8 +451,11 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   function visitImport(node: Node) {
     const sourceNode = field(node, "source");
     const clause = node.namedChildren.find((n) => n.type === "import_clause");
-    if (!sourceNode || !clause) return;
+    if (!sourceNode) return;
     const source = unquote(sourceNode);
+    // Types alone don't connect two files when the program runs.
+    if (!node.children.some((n) => n.type === "type")) b.file.imports.add(source);
+    if (!clause) return;
     const names = b.file.scope.names;
     for (const child of clause.namedChildren) {
       if (child.type === "identifier") names.set(child.text, { t: "import", ref: { source, imported: "default" } });
@@ -394,6 +478,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     const isDefault = node.children.some((n) => n.type === "default");
     if (sourceNode) {
       const source = unquote(sourceNode);
+      b.file.imports.add(source);
       const namespace = node.namedChildren.find((n) => n.type === "namespace_export");
       if (namespace) exports.set(namespace.namedChildren[0].text, { t: "import", ref: { source, imported: "*" } });
       else if (!clause) starExports.push(source);
@@ -423,7 +508,12 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         exports.set("default", { t: "def", def: visitClass(value, ctx, field(value, "name")?.text ?? "default") });
       } else if (value.type === "object") {
         exports.set("default", { t: "object", members: visitObject(value, ctx, "default") });
-      } else visit(value, ctx);
+      } else {
+        const inner = wrapped(value)[0];
+        const path = inner ? pathOf(inner) : ["?"];
+        if (!path.includes("?")) exports.set("default", { t: "ref", ref: { path, scope: ctx.scope } });
+        visit(value, ctx);
+      }
       return;
     }
     if (declaration) {
@@ -467,6 +557,9 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         return visitDeclarator(node, ctx);
       case "assignment_expression":
         return visitAssignment(node, ctx);
+      case "augmented_assignment_expression":
+        bindLater(field(node, "left")!, field(node, "right")!, ctx);
+        return visitChildren(node, ctx);
       case "arrow_function":
       case "function_expression":
       case "generator_function":
@@ -486,9 +579,19 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         const fn = field(node, "function")!;
         const path = pathOf(fn);
         const last = path.length > 1 ? path[path.length - 1] : "";
+        const source = moduleSource(node);
+        if (source !== null) {
+          b.file.imports.add(source);
+          // `lazy(() => import("./Page"))` hands over the page.
+          if (node.parent?.type === "arrow_function") b.handoff([moduleName(source), "default"], node, ctx);
+          return;
+        }
+        const loaded = last === "then" ? moduleSource(field(unwrap(fn), "object")) : null;
+        const receiver = loaded === null ? null : functionValue(field(node, "arguments")?.namedChildren[0] ?? null);
+        if (loaded !== null && receiver) return visitBody(receiver, ctx, ctx.owner, thisFor(receiver, null), loaded);
         if (last === "bind") b.handoff(path.slice(0, -1), node, ctx);
-        else if (last === "call" || last === "apply") b.call(path.slice(0, -1), node, ctx, headType(fn, ctx.scope));
-        else if (fn.type !== "import") b.call(path, node, ctx, headType(fn, ctx.scope));
+        else if (last === "call" || last === "apply" || TRANSACTION_MODES.test(last)) b.call(path.slice(0, -1), node, ctx, headType(fn, ctx.scope));
+        else b.call(path, node, ctx, headType(fn, ctx.scope), path[0] === "?" ? originOf(fn, ctx.scope) : undefined);
         return visitChildren(node, ctx);
       }
       case "arguments":

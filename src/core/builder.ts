@@ -1,6 +1,6 @@
 import type { Node } from "web-tree-sitter";
 import { docOf, fileDoc, readFunction } from "./facts";
-import type { Binding, Call, Def, DefKind, ParsedFile, Scope, TypeRef } from "./model";
+import type { Binding, Call, Def, DefKind, Origin, ParsedFile, Scope, TypeRef } from "./model";
 
 export interface Context {
   scope: Scope;
@@ -39,6 +39,7 @@ export class FileBuilder {
       scope: newScope("module", null),
       exports: new Map(),
       starExports: [],
+      imports: new Set(),
       hasSyntaxErrors: root.hasError,
     };
   }
@@ -70,10 +71,11 @@ export class FileBuilder {
     return def;
   }
 
-  call(path: string[] | null, node: Node, ctx: Context, headType?: TypeRef) {
+  call(path: string[] | null, node: Node, ctx: Context, headType?: TypeRef, headFrom?: Origin) {
     if (!path || path.length === 0) return;
     const call: Call = { from: ctx.owner, path, scope: ctx.scope, line: line(node) };
     if (headType) call.headType = headType;
+    if (headFrom) call.headFrom = headFrom;
     this.file.calls.push(call);
   }
 
@@ -90,9 +92,9 @@ export function bindRef(scope: Scope, name: string, path: string[]) {
 }
 
 /** Record a variable without hiding a function or import already known by that name. */
-export function bindLocal(scope: Scope, name: string, type?: TypeRef) {
+export function bindLocal(scope: Scope, name: string, type?: TypeRef, from?: Origin) {
   const existing: Binding | undefined = scope.names.get(name);
   if (!existing || (existing.t === "local" && !existing.type)) {
-    scope.names.set(name, type ? { t: "local", type } : { t: "local" });
+    scope.names.set(name, { t: "local", ...(type && { type }), ...(from && { from }) });
   }
 }

@@ -32,7 +32,7 @@ Every view has its own address, so the back button works.
 
 Only the strongest links are drawn. Point at a file to see the rest.
 
-Your code stays on your computer: parsing happens in the browser, and there is no server. The only network requests are to GitHub, when you load a repository from there.
+Your code stays on your computer: parsing happens in the browser, and there is no server. The only network requests are to GitHub, when you load a repository from there. So that a reload doesn't lose your place, the browser keeps a copy of the last folder you opened. It is replaced by the next one, and deleted when you open Hopline a day or more later.
 
 ## Run it
 
@@ -50,15 +50,16 @@ npm run dev
 ## How it links calls
 
 1. [Tree-sitter](https://tree-sitter.github.io) parses each file. A walker for each language family collects definitions, calls, imports and variable scopes.
-2. The resolver follows each call to its definition through imports, re-exports, `tsconfig.json` paths, workspace packages, `self` and `this`, inheritance, and types it can see: `db = Database()`, `db: Database`, or `new Database()`.
+2. The resolver follows each call to its definition through imports, re-exports, `tsconfig.json` paths, workspace packages, `require()` and `import()` anywhere in the code, `self` and `this`, inheritance, and types it can see: `db = Database()`, `db: Database`, or `new Database()`.
 3. A function that is handed over instead of called, such as `button.onclick = save` or `map(clean, rows)`, is linked with a dotted line.
-4. If the type is unknown but only one method in the project has that name, the link is drawn dashed and marked **likely**.
+4. If the type is unknown but only one method in the project has that name, and both files belong to the same program, the link is drawn dashed and marked **likely**.
 5. If several methods could match, Hopline doesn't pick one. It lists the call under **Couldn't trace**.
 
 ## What it misses
 
 - Calls made by a framework, or by code outside the project.
 - Functions looked up by a name that is only known while the program runs.
+- Tests that work from outside, such as through a website or a command.
 - Types it can't see, such as the result of a library call.
 - Some very new TypeScript syntax. Affected files are listed under **Partly read**.
 
