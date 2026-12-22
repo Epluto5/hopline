@@ -12,8 +12,11 @@ export interface Def {
   startLine: number;
   endLine: number;
   cls?: ClassInfo;
-  /** The name of what it returns, when that is all it can return: `const db = () => require("./db")`. */
-  result?: TypeRef;
+  /**
+   * What it returns, when that is all it can return: `const db = () => require("./db")`.
+   * A function that it makes and returns counts as part of itself.
+   */
+  result?: Member;
   /** Runs when it is read, without parentheses. */
   isProperty?: boolean;
   /** For functions and methods. */
@@ -83,6 +86,10 @@ export const moduleName = (source: string) => `require(${source})`;
 export interface Origin extends TypeRef {
   /** The value is what the function returned, not something reached from there. */
   direct: boolean;
+  /** The part that is taken from the result: `const { save } = makeStore()`. */
+  part?: string;
+  /** The function may return something it was given, even if it is a library's. */
+  passesOn?: boolean;
 }
 
 export interface ImportRef {
@@ -91,8 +98,8 @@ export interface ImportRef {
   imported: string;
 }
 
-/** A function in an object, or the name of one that is defined elsewhere. */
-export type Member = Def | TypeRef;
+/** What an object holds under a name: a function, the name of one that is defined elsewhere, or another object. */
+export type Member = Def | TypeRef | { members: Map<string, Member> };
 
 export type Binding =
   | { t: "def"; def: Def }
@@ -158,6 +165,8 @@ export interface CodeGraph {
   /** Calls that look like project code but could not be linked, by caller. */
   unplaced: Map<string, { name: string; line: number }[]>;
   files: string[];
+  /** Files that a package names as its way in. */
+  mains: string[];
   /** The project files that each file loads. */
   imports: Map<string, string[]>;
   filesWithErrors: string[];

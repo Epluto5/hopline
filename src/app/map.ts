@@ -5,7 +5,7 @@ import type { ProjectView } from "./state";
 import type { Level } from "./words";
 
 const MAX_OVERVIEW_FILES = 20;
-const NARROW = 620;
+const NARROW = matchMedia("(max-width: 620px)");
 const FONTS = {
   title: '600 14px "Figtree Variable"',
   subtitle: '500 12.5px "Figtree Variable"',
@@ -74,6 +74,7 @@ export class CallMap {
   private camera: Camera = { x: 0, y: 0, zoom: 1 };
   private frame = 0;
   private width = 0;
+  private wasNarrow = this.narrow;
   /** True once the person has moved the map, so a resize shouldn't move it back. */
   private moved = false;
 
@@ -82,7 +83,8 @@ export class CallMap {
     container.append(this.root);
     this.listen();
     new ResizeObserver(() => {
-      const wasNarrow = this.width < NARROW;
+      const { wasNarrow } = this;
+      this.wasNarrow = this.narrow;
       if (!this.layout || this.width === container.clientWidth) {
         if (this.layout && !this.moved && !this.narrow) this.jump(this.fitted());
         return;
@@ -93,8 +95,9 @@ export class CallMap {
     }).observe(container);
   }
 
+  /** Whether this is a phone, where the map is a strip that scrolls with the page. */
   private get narrow() {
-    return this.container.clientWidth < NARROW;
+    return NARROW.matches;
   }
 
   /** The function in the middle, if there is one. */
@@ -118,6 +121,7 @@ export class CallMap {
     return { shown: layout.boxes.length, total: layout.total! };
   }
 
+  /** Puts something on the map: one function and its neighbors, a route, or all files. */
   private show(view: ProjectView, scene: Scene) {
     if (this.view !== view) this.places.clear();
     this.view = view;
@@ -311,8 +315,8 @@ export class CallMap {
     }
     const pad = 32;
     const zoom = Math.min(1.1, (width - pad * 2) / w, (height - pad * 2) / h);
-    // What a change affects can be anywhere, so show all of it.
-    const showAll = everything || (this.scene.t === "files" && !!this.scene.changed);
+    // The overview is only useful as a whole.
+    const showAll = everything || this.scene.t === "files";
     if (!showAll && zoom < READABLE_ZOOM) {
       const z = READABLE_ZOOM;
       // Center the whole, but keep the chosen function, at 0,0, well inside. Without one, start at the top.

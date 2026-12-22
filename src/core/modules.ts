@@ -188,6 +188,11 @@ export class ModuleFinder {
     }
   }
 
+  /** The files that packages in this project name as their way in. */
+  mains(): string[] {
+    return this.packages.map((p) => this.inPackage(p, [...expand(p.exports, "."), ...p.main])).filter((path) => path !== null);
+  }
+
   private firstOf(options: string[]): string | null {
     for (const option of options) {
       const hit = this.javaScriptAt(normalize(option));

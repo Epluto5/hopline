@@ -72,7 +72,7 @@ const code = (name: string) => `\`${name}\``;
 const sentence = (text: string) => (text ? text[0].toUpperCase() + text.slice(1) + (/[.!?:]$/.test(text) ? "" : ".") : text);
 
 function firstSentence(doc: string): string {
-  return doc.match(/^.*?[.!?](?=\s+[A-Z"'(]|$)/)?.[0] ?? doc;
+  return doc.match(/^.*?(?<!\b(?:e\.g|i\.e|etc|vs|cf))[.!?](?=\s+[A-Z"'(]|$)/)?.[0] ?? doc;
 }
 
 const TYPES: Record<string, string> = {

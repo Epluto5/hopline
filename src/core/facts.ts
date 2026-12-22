@@ -28,6 +28,8 @@ export function cleanDoc(raw: string): string | undefined {
     .replace(/\]\([^)]*\)/g, "]").replace(/[`[\]]/g, "");
   const kept: string[] = [];
   for (const line of text.trim().split("\n")) {
+    // `---- Tickets ----` is a heading for what follows, not a description.
+    if (!kept.length && /^\W*[-=─━*#]{2,}.*[-=─━*#]{3,}\s*$/.test(line)) continue;
     if (kept.length && !line.trim()) break;
     if (/^\s*(@\w+|:\w+[^:]*:|\.\. |>>>|-{3,}|={3,}|eslint|prettier|ts-|type:)/.test(line)) break;
     kept.push(line);

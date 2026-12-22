@@ -48,6 +48,7 @@ export class Analyzer {
     }
   }
 
+  /** Reads every file, then works out which functions call each other. */
   async analyze(files: SourceFile[], onProgress?: (done: number, total: number) => void): Promise<CodeGraph> {
     const parsed: ParsedFile[] = [];
     let lastPause = performance.now();

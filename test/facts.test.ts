@@ -71,3 +71,10 @@ test("skips overload stubs and follows walrus assignments", async () => {
   expect([...g.defs.values()].filter((d) => d.name === "f")).toHaveLength(1);
   expect(g.edges.map((e) => [e.to.split("#")[1], e.certain])).toEqual([["App.go@8", false]]);
 });
+
+test("tidies up comments", async () => {
+  const g = await graphOf({
+    "a.js": '// ---- Tickets ----------\n// Draws one.\nfunction ticket() {}\n\n/** save — Stores it, e.g. "A". Then more. */\nfunction save() {}\n',
+  });
+  expect([...g.defs.values()].slice(1).map((d) => d.doc)).toEqual(["Draws one.", 'Stores it, e.g. "A". Then more.']);
+});

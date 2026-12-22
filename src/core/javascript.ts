@@ -21,6 +21,7 @@ function unwrap(node: Node): Node {
   return node;
 }
 
+/** Splits a name such as `cart.items.add` into its parts. A part without a name becomes "?". */
 function pathOf(raw: Node): string[] {
   const node = unwrap(raw);
   switch (node.type) {
@@ -110,7 +111,7 @@ function originOf(raw: Node | null, scope: Scope): Origin | undefined {
     if (LITERALS.has(node.type)) return { path: ["Array"], scope, direct: false };
     if (node.type === "call_expression") {
       const path = pathOf(field(node, "function")!);
-      if (!path.includes("?")) return path.some((p) => PASSES_ON.test(p)) ? undefined : { path, scope, direct };
+      if (!path.includes("?")) return { path, scope, direct, passesOn: path.some((p) => PASSES_ON.test(p)) };
       direct = false;
       node = unwrap(field(node, "function")!);
     } else if (node.type === "member_expression" || node.type === "subscript_expression") {
@@ -121,15 +122,26 @@ function originOf(raw: Node | null, scope: Scope): Origin | undefined {
   return undefined;
 }
 
-/** The name of what a function returns, if it has only one way to return. */
-function resultOf(body: Node | null, scope: Scope): TypeRef | undefined {
-  let value = body;
-  if (body?.type === "statement_block") {
-    const last = body.namedChildren[body.namedChildCount - 1];
-    if (last?.type !== "return_statement" || body.text.match(/\breturn\b/g)!.length > 1) return undefined;
-    value = last.namedChildren[0];
-  }
-  return value ? plainType(pathOf(value), scope) : undefined;
+/** What a function returns, if it has only one way to return. */
+function resultOf(body: Node | null): Node | null {
+  if (body?.type !== "statement_block") return body && unwrap(body);
+  const returns: Node[] = [];
+  const collect = (node: Node) => {
+    for (const child of node.namedChildren) {
+      if (child.type === "return_statement") returns.push(child);
+      // Functions and methods inside have returns of their own.
+      if (!field(child, "body") || /^(for|while|do|if|labeled)/.test(child.type)) collect(child);
+    }
+  };
+  collect(body);
+  const value = returns.length === 1 && returns[0].parent!.id === body.id ? returns[0].namedChildren[0] : null;
+  return value ? unwrap(value) : null;
+}
+
+/** Where a variable's value comes from. In `const user = db().user`, db doesn't return the user itself. */
+function resultOrigin(value: Node | null, scope: Scope): Origin | undefined {
+  const from = originOf(value, scope);
+  return from && { ...from, direct: from.direct && unwrap(value!).type === "call_expression" };
 }
 
 /** What a wrapper such as `memo(...)` receives. `await wrapper(...)` is a result, not a function. */
@@ -157,6 +169,8 @@ function functionValue(raw: Node | null): Node | null {
 export function parseJavaScript(path: string, root: Node): ParsedFile {
   const b = new FileBuilder(path, root, "javascript");
   const { exports, starExports } = b.file;
+  /** Objects that a function makes and returns, by syntax node. */
+  const products = new Map<number, Def>();
 
   function visitChildren(node: Node, ctx: Context) {
     for (const child of node.namedChildren) visit(child, ctx);
@@ -237,7 +251,9 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       else bindPattern(param, inner);
     }
     const body = field(fn, "body");
-    if (owner !== ctx.owner) owner.result = resultOf(body, inner.scope);
+    const result = owner === ctx.owner ? null : resultOf(body);
+    if (result?.type === "object") products.set(result.id, owner);
+    else if (result) owner.result = functionValue(result) ? owner : plainType(pathOf(result), inner.scope);
     if (body) visit(body, inner);
   }
 
@@ -286,10 +302,10 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   }
 
   /** `const api = { load() {}, save: () => {} }` becomes `api.load` and `api.save`. */
-  function visitObject(node: Node, ctx: Context, name: string): Map<string, Member> {
+  function visitObject(node: Node, ctx: Context, name?: string): Map<string, Member> {
     const members = new Map<string, Member>();
     const isExport = name === "exports" || name === "default";
-    const inner: Context = { ...ctx, prefix: [...ctx.prefix, name] };
+    const inner: Context = { ...ctx, prefix: name ? [...ctx.prefix, name] : ctx.prefix };
     for (const child of node.namedChildren) {
       const key = field(child, child.type === "pair" ? "key" : "name");
       const fn = child.type === "method_definition" ? child : child.type === "pair" ? functionValue(field(child, "value")) : null;
@@ -300,6 +316,10 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         continue;
       }
       const value = child.type === "pair" ? unwrap(field(child, "value")!) : child;
+      if (key && value.type === "object") {
+        members.set(key.text.replace(/^["']|["']$/g, ""), { members: visitObject(value, inner, key.text) });
+        continue;
+      }
       const path = value.type === "shorthand_property_identifier" ? [value.text] : pathOf(value);
       if (!path.includes("?")) members.set((key ?? value).text.replace(/^["']|["']$/g, ""), { path, scope: ctx.scope });
       // Exporting a function doesn't use it.
@@ -318,6 +338,14 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     if (source !== null) return bindModule(target, source, ctx.scope);
     if (target.type !== "identifier") {
       bindPattern(target, ctx);
+      const from = target.type === "object_pattern" ? resultOrigin(value, ctx.scope) : undefined;
+      if (from?.direct) {
+        for (const child of target.namedChildren) {
+          const local = child.type === "pair_pattern" ? field(child, "value")! : child;
+          const part = child.type === "pair_pattern" ? field(child, "key")!.text : child.text;
+          if (/identifier/.test(local.type)) names.set(local.text, { t: "local", from: { ...from, part } });
+        }
+      }
       if (value) visit(value, ctx);
       return;
     }
@@ -340,10 +368,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const path = value ? pathOf(wrapped(value)[0] ?? value) : ["?"];
       if (!type && !path.includes("?")) bindRef(ctx.scope, name, path);
       else {
-        const from = originOf(value, ctx.scope);
-        // In `const user = db().user`, db doesn't return the user itself.
-        if (from && unwrap(value!).type !== "call_expression") from.direct = false;
-        bindLocal(ctx.scope, name, type, from);
+        bindLocal(ctx.scope, name, type, resultOrigin(value, ctx.scope));
       }
       if (value) visit(value, ctx);
     }
@@ -406,7 +431,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         return;
       } else if (value.type === "object") {
         for (const [key, member] of visitObject(value, ctx, "exports")) {
-          exports.set(key, "path" in member ? { t: "ref", ref: member } : { t: "def", def: member });
+          exports.set(key, "path" in member ? { t: "ref", ref: member } : "members" in member ? { t: "object", ...member } : { t: "def", def: member });
         }
         return;
       }
@@ -593,6 +618,12 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
         else if (last === "call" || last === "apply" || TRANSACTION_MODES.test(last)) b.call(path.slice(0, -1), node, ctx, headType(fn, ctx.scope));
         else b.call(path, node, ctx, headType(fn, ctx.scope), path[0] === "?" ? originOf(fn, ctx.scope) : undefined);
         return visitChildren(node, ctx);
+      }
+      case "object": {
+        const maker = products.get(node.id);
+        if (!maker) return visitChildren(node, ctx);
+        maker.result = { members: visitObject(node, ctx) };
+        return;
       }
       case "arguments":
       case "array":

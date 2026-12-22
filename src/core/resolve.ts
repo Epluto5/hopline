@@ -121,9 +121,9 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     const binding = exported ?? file.scope.names.get(name);
     if (binding) return bindingValue(binding, file, depth);
     // `module.exports = require("./lib")` passes on everything from the other file.
-    const whole = file.exports.get("default");
-    if (whole?.t === "import" && whole.ref.imported === "*" && name !== "default") {
-      const value = importValue(whole.ref, file, depth + 1);
+    const main = file.exports.get("default");
+    if (main?.t === "import" && main.ref.imported === "*" && name !== "default") {
+      const value = importValue(main.ref, file, depth + 1);
       if (value.t === "module") return exportValue(value.file, name, depth + 1);
     }
     for (const source of file.starExports) {
@@ -135,7 +135,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
   }
 
   function instanceOf(type: TypeRef, depth: number): Value {
-    const value = lookup(type.path, type.scope, depth);
+    const value = whole(lookup(type.path, type.scope, depth), depth);
     if (value.t === "def") return value.def.cls ? { t: "instance", cls: value.def } : UNKNOWN;
     // `Session()` from a library makes a library object, but `current.get()` could return anything.
     const isClass = /^[A-Z]/.test(type.path[type.path.length - 1]);
@@ -144,11 +144,24 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
 
   /** What comes out of calling a function. A library's function gives something of that library. */
   function resultOf(origin: Origin, depth: number): Value {
-    let value = lookup(origin.path, origin.scope, depth);
-    if (value.t === "module") value = exportValue(value.file, "default", depth + 1) ?? UNKNOWN;
-    if (value.t === "external") return EXTERNAL;
+    if (depth > MAX_DEPTH) return UNKNOWN;
+    const value = whole(lookup(origin.path, origin.scope, depth), depth);
+    if (value.t === "external") return origin.passesOn ? UNKNOWN : EXTERNAL;
     const result = value.t === "def" && origin.direct ? value.def.result : undefined;
-    return result ? lookup(result.path, result.scope, depth + 1) : UNKNOWN;
+    if (!result) return UNKNOWN;
+    const made = memberValue(result, depth);
+    return origin.part ? member(made, origin.part, depth + 1) : made;
+  }
+
+  function memberValue(found: Member, depth: number): Value {
+    if ("path" in found) return lookup(found.path, found.scope, depth + 1);
+    return "members" in found ? { t: "object", members: found.members } : { t: "def", def: found };
+  }
+
+  /** `const load = require("./load"); load()` uses what the module exports as a whole. */
+  function whole(value: Value, depth: number): Value {
+    for (let i = 0; value.t === "module" && i < MAX_DEPTH; i++) value = exportValue(value.file, "default", depth + 1) ?? UNKNOWN;
+    return value;
   }
 
   function classMember(cls: Def, name: string, depth: number, skipOwn = false): Value {
@@ -159,7 +172,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     let result: Value = UNKNOWN;
     if (depth > MAX_DEPTH) return result;
     for (const base of cls.cls!.bases) {
-      const value = lookup(base.path, base.scope, depth + 1);
+      const value = whole(lookup(base.path, base.scope, depth + 1), depth);
       if (value.t === "external") result = EXTERNAL;
       if (value.t !== "def" || !value.def.cls || value.def === cls) continue;
       const found = classMember(value.def, name, depth + 1);
@@ -177,14 +190,14 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
         const sub = dir && (byPath.get(`${dir}/${name}.py`) ?? byPath.get(`${dir}/${name}/__init__.py`));
         if (sub) return { t: "module", file: sub };
         // `const app = require("./app"); app.use()`, where `module.exports = app`.
-        const whole = value.file.exports.get("default");
-        const inner = whole && whole.t !== "import" ? exportValue(value.file, "default", depth + 1) : null;
+        const main = value.file.exports.get("default");
+        const inner = main && main.t !== "import" ? exportValue(value.file, "default", depth + 1) : null;
         return inner && inner.t !== "module" ? member(inner, name, depth + 1) : UNKNOWN;
       }
       case "object": {
         const found = value.members.get(name);
         if (!found) return UNKNOWN;
-        return "path" in found ? lookup(found.path, found.scope, depth + 1) : { t: "def", def: found };
+        return memberValue(found, depth);
       }
       case "def":
         return value.def.cls ? classMember(value.def, name, depth) : UNKNOWN;
@@ -249,10 +262,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
       for (const name of call.path.slice(1)) value = member(value, name, 0);
     } else value = lookup(call.path, call.scope);
 
-    // `const load = require("./load"); load()`
-    for (let i = 0; value.t === "module" && i < MAX_DEPTH; i++) {
-      value = exportValue(value.file, "default", 0) ?? UNKNOWN;
-    }
+    value = whole(value, 0);
     // Many values are handed over, but only functions can be called later.
     if (call.handoff) return value.t === "def" && value.def.kind !== "class"
       ? { def: value.def, certain: true, handoff: !value.def.isProperty } : "external";
@@ -261,7 +271,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     if (value.t === "instance" && call.path.length === 1) return { def: value.cls, certain: true };
     if (value.t === "super") {
       const base = value.cls.cls!.bases[0];
-      const cls = base ? lookup(base.path, base.scope) : UNKNOWN;
+      const cls = base ? whole(lookup(base.path, base.scope), 0) : UNKNOWN;
       return cls.t === "def" ? { def: cls.def, certain: true } : "external";
     }
     if (value.t === "external") return "external";
@@ -269,8 +279,10 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     const name = call.path[call.path.length - 1];
     if (call.path.length === 1) return name === "?" ? "external" : "unplaced";
     if (BUILTIN_METHODS.has(name)) return "external";
+    // A function that calls its own name on something else passes the work on.
     // An object can only get here from code that runs in the same program, so not from a web page to its server.
     const candidates = (methodsByName.get(name) ?? [])
+      .filter((d) => d !== call.from)
       .filter((d) => isTestFile(call.from.file) || programOf(d.file) === programOf(call.from.file));
     const outsideTests = candidates.filter((d) => !isTestFile(d.file));
     if (outsideTests.length === 1) return { def: outsideTests[0], certain: false };
@@ -287,6 +299,7 @@ export function buildGraph(files: ParsedFile[], configs: SourceFile[] = []): Cod
     in: new Map(),
     unplaced: new Map(),
     files: files.map((f) => f.path).sort(),
+    mains: finder.mains(),
     imports,
     filesWithErrors: files.filter((f) => f.hasSyntaxErrors).map((f) => f.path),
   };

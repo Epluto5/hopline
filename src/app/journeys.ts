@@ -78,7 +78,7 @@ const MAX_STARTS = 80;
 const MAX_CANDIDATES = 300;
 /** How much a second start has to set off, next to the first one, to be worth a stop. */
 const SECOND_SHARE = 0.25;
-const SIDE_FOLDER = /(^|\/)(examples?|docs?|scripts?|benchmarks?|demos?|fixtures?|tools|website)\/|\.config\.\w+$/;
+const SIDE_FOLDER = /(^|\/)(examples?|docs?|integration|scripts?|benchmarks?|demos?|fixtures?|tools|website)\/|\.config\.\w+$/;
 const START_NAME = /^(__main__|main|index|app|cli|run|start|serve|server|wsgi_app)(\.\w+)?$/i;
 
 /**
@@ -106,13 +106,15 @@ export function planTour(view: ProjectView): TourStop[] {
   const working = [...defs].filter((id) => setsOff(id).length);
   const unused = working.filter((id) => !setOffBy(id).length);
   /** Python calls `__init_subclass__` and the like by itself, so they say little about where the work starts. */
-  const likely = (id: string) => (get(id).doc ? 1.3 : 1) * (isFile(id) && !START_NAME.test(get(id).name) ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
+  const likely = (id: string) => (get(id).doc ? 1.3 : 1) * (view.graph.mains.includes(get(id).file) ? 2 : 1) * (isFile(id) && !START_NAME.test(get(id).name) ? 0.7 : 1) * (START_NAME.test(get(id).name) ? 1.5 : /^_/.test(get(id).name) && get(id).name !== "__call__" ? 0.3 : 1);
+  /** Of two entry files, the one nearer the top is usually the main one. */
+  const depth = (id: string) => 0.8 ** get(id).file.split("/").length;
   const starts = (unused.length ? unused : working)
     .sort((a, b) => likely(b) - likely(a) || setsOff(b).length - setsOff(a).length)
     .slice(0, MAX_STARTS)
     .map((id) => ({ id, reached: reach(id) }))
     .filter((s) => s.reached.size)
-    .sort((a, b) => b.reached.size * likely(b.id) - a.reached.size * likely(a.id));
+    .sort((a, b) => b.reached.size * likely(b.id) * depth(b.id) - a.reached.size * likely(a.id) * depth(a.id));
   if (!starts.length) return [];
   const { id: start, reached } = starts[0];
   // A server and its website don't load each other, so each has a start of its own.

@@ -159,7 +159,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   const def = view.graph.defs.get(id)!;
   const words = WORDS[level];
   const isFile = def.kind === "module";
-  const callers = view.callers(id);
+  const callers = view.callers(id).filter((e) => e.from !== id);
   const callees = view.callees(id);
   const hidden = view.hiddenCallers(id);
   const about = explain(def, view, level);

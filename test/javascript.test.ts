@@ -232,3 +232,49 @@ test("recognizes tests by their names", () => {
   for (const path of ["a/x.unit.js", "x.spec.ts", "e2e/login.js", "x-test.js", "test.js", "test-login.mjs", "tests/a.py"]) expect(isTestFile(path), path).toBe(true);
   for (const path of ["contest.js", "latest.ts", "unit.js", "testing.py", "attest/a.js"]) expect(isTestFile(path), path).toBe(false);
 });
+
+test("knows what a function makes and returns", async () => {
+  const g = await graphOf({
+    "store.js": [
+      "module.exports = function makeStore() {",
+      "  function load() { helpers.log(); }",
+      "  if (x) { list.map((i) => { return i; }); }",
+      "  return { load, save() { load(); }, inner: { wipe() {} } };",
+      "};",
+      "const helpers = { log() {} };",
+      "module.exports.helpers = helpers;",
+    ].join("\n"),
+    "shape.js": "class Shape { area() {} }\nmodule.exports = Shape;\n",
+    "app.js": [
+      'const makeStore = require("./store");',
+      'const Shape = require("./shape");',
+      "class Square extends Shape { size() { this.area(); } }",
+      "const store = makeStore();",
+      "function a() { store.save(); store.inner.wipe(); }",
+      "function b() { const { load: get } = makeStore(); get(); }",
+      "function c() { new Shape().area(); }",
+      "const greeter = (word) => (name) => print(word, name);",
+      "const hello = greeter('hi');",
+      "function d() { hello('you'); }",
+      "function print() {}",
+      "const wrapper = { size(it) { it.size(); } };",
+    ].join("\n"),
+  });
+  expect(links(g)).toEqual([
+    "app.js -> store.js:makeStore",
+    "app.js -> app.js:greeter",
+    "app.js:Square.size -> shape.js:Shape.area",
+    "app.js:a -> store.js:makeStore.inner.wipe",
+    "app.js:a -> store.js:makeStore.save",
+    "app.js:b -> store.js:makeStore",
+    "app.js:b -> store.js:makeStore.load",
+    "app.js:c -> shape.js:Shape",
+    "app.js:c -> shape.js:Shape.area",
+    "app.js:d -> app.js:greeter",
+    "app.js:greeter -> app.js:print",
+    "app.js:wrapper.size -> app.js:Square.size ?",
+    "store.js:makeStore -> store.js:makeStore.load",
+    "store.js:makeStore.load -> store.js:helpers.log",
+    "store.js:makeStore.save -> store.js:makeStore.load",
+  ].sort());
+});

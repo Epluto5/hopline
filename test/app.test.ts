@@ -94,6 +94,11 @@ test("finds names without knowing how they are spelled", async () => {
   expect(view.search("makes a", 5).map((d) => d.name)).toEqual(["build_url_forms"]);
 });
 
+test("ranks a method above functions that only live near it", async () => {
+  const view = await project({ "reply.py": "class Reply:\n    def send(self): pass\ndef go():\n    def send(): pass\ndef cb(): pass\n" });
+  expect(view.search("reply send", 5).map((d) => d.qualname)).toEqual(["Reply.send", "go.send"]);
+});
+
 test("highlighting keeps the text intact across lines", () => {
   const source = 'def f(self):\n    """two\n    lines"""\n    return x.type  # note\n';
   const lines = highlight(source, "python");

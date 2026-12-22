@@ -48,7 +48,7 @@ export class FileBuilder {
     return { scope: this.file.scope, owner: this.file.module, prefix: [] };
   }
 
-  /** `fn` is the function itself, when `node` is a wrapper such as `const name = ...`. */
+  /** Adds a function or class to the map. `fn` is the function itself, when `node` is a wrapper such as `const name = ...`. */
   define(name: string, kind: DefKind, node: Node, ctx: Context, fn: Node = node): Def {
     const qualname = [...ctx.prefix, name].join(".");
     const def: Def = {
@@ -65,7 +65,9 @@ export class FileBuilder {
       def.doc = docOf(node, node.childForFieldName("body"), this.language);
     } else {
       def.facts = readFunction(node, fn, this.language);
-      def.doc = def.facts.doc;
+      // `save — stores the cart` needs no name in front.
+      const intro = def.facts.doc?.match(/^([\w$.]+)(\(\))?\s*(—|–|-|:)\s+(.+)$/s);
+      def.doc = def.facts.doc = intro?.[1] === name ? intro[4] : def.facts.doc;
     }
     this.file.defs.push(def);
     return def;
