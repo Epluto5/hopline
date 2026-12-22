@@ -21,6 +21,7 @@
           <button id="overview"><svg viewBox="0 0 20 20"><path d="M3 4h5v4H3zM12 12h5v4h-5zM5.500 8v4.500q0 1.500 1.500 1.500h5" /></svg><span></span></button>
           <button id="tour"><svg viewBox="0 0 20 20"><path d="M5 17V3l10 3.500L5 10" /></svg><span></span></button>
           <button id="route"><svg viewBox="0 0 20 20"><circle cx="5" cy="15" r="2.250" /><circle cx="15" cy="5" r="2.250" /><path d="M7.500 15H11a2.500 2.500 0 0 0 0-5H9a2.500 2.500 0 0 1 0-5h3.500" /></svg><span></span></button>
+          <button id="changes"><svg viewBox="0 0 20 20"><path d="M10 3v8M6 7h8M6 16h8" /></svg><span></span></button>
         </nav>
         <button id="open" class="primary">Open a project</button>
       </div>
@@ -60,7 +61,7 @@
     </main>
 
     <dialog id="start" aria-labelledby="start-title">
-      <div class="start-head"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M9 4v32M9 27C9 12 29 10 29 25" /><circle cx="29" cy="30" r="5.5" /></svg>      <button id="start-close" class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
+      <div class="start-head"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M9 4v32M9 27C9 12 29 10 29 25" /><circle cx="29" cy="30" r="5.5" /></svg>      <button class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
       <h2 id="start-title" tabindex="-1" autofocus>See what each part of a program does, and what uses it</h2></div>
       <fieldset id="start-level" class="level-cards"><legend>How should we explain it?</legend></fieldset>
       <h3>What do you want to look at?</h3>
@@ -69,12 +70,24 @@
         <button id="open-example" class="choice"><b>The example</b><span>This app’s own code.</span></button>
       </div>
       <form id="repo-form">
-        <label for="repo">Or a public GitHub repository</label>
-        <div><input id="repo" placeholder="owner/repo, such as pallets/flask" autocomplete="off" autocapitalize="off" spellcheck="false" /><button>Load</button></div>
+        <label for="repo">Or a public GitHub repository, or a pull request</label>
+        <div><input id="repo" placeholder="owner/repo, or a link" autocomplete="off" autocapitalize="off" spellcheck="false" /><button>Load</button></div>
         <p id="repo-error" class="field-error" role="alert"></p>
       </form>
       <p class="note">Reads Python, JavaScript and TypeScript.</p>
       <input id="folder-input" type="file" webkitdirectory multiple hidden />
+    </dialog>
+    <dialog id="change" class="small" aria-labelledby="change-title">
+      <div class="start-head"><button class="close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" /></svg></button>
+      <h2 id="change-title">See what a change does</h2></div>
+      <form id="change-form">
+        <label for="change-input">Paste a link to a pull request or a commit, or a diff of the open project</label>
+        <textarea id="change-input" rows="7" placeholder="https://github.com/owner/repo/pull/12" spellcheck="false" autocapitalize="off"></textarea>
+        <p id="change-error" class="field-error" role="alert"></p>
+        <p class="note">To get a diff, run <code>git diff</code> in your project. For a whole branch, run <code>git diff main</code>. It is only read in this page.</p>
+        <div class="actions"><button class="primary">Show it on the map</button><button id="change-file" type="button">Choose a diff file</button></div>
+      </form>
+      <input id="change-file-input" type="file" accept=".diff,.patch,.txt" hidden />
     </dialog>
     <script type="module" src="/src/app/main.ts"></script>
   </body>

@@ -1,3 +1,4 @@
+import type { Change } from "../core/diff";
 import type { CodeGraph, Def, Edge } from "../core/model";
 import { isTestFile } from "../core/resolve";
 import { basename } from "./dom";
@@ -34,6 +35,8 @@ export type Mode =
   /** The way from the chosen function to another one. */
   | { t: "route"; to: string | null; pick: number }
   | { t: "tour"; at: number }
+  /** What a pull request, a commit or a diff changes. */
+  | { t: "changes" }
   /** The most connected files, however large the project is. */
   | { t: "files" }
   /** What is inside a folder. Its path ends in a slash, and the whole project is "". */
@@ -70,6 +73,18 @@ export function folderTree(files: string[], path = ""): Folder {
 
 const isInside = (file: string, folder: string) => file.startsWith(folder);
 
+/** What a pull request, a commit or a diff does to this project. */
+export interface ProjectChange {
+  title: string;
+  detail: string;
+  url?: string;
+  changes: Change[];
+  /** Changed files that couldn't be compared. */
+  unknown: string[];
+  /** Changed files that hold no code we can read. */
+  otherFiles: number;
+}
+
 export interface FileLink {
   from: string;
   to: string;
@@ -80,6 +95,8 @@ export interface FileLink {
 export class ProjectView {
   includeTests = false;
   readonly texts: Map<string, string>;
+  /** What happened to each changed function that is still here. */
+  readonly changeOf: Map<string, Change>;
   private readonly labels: Map<string, string>;
   /** Each file's favorite color, so that it changes as little as possible between views. */
   private readonly favorites: Map<string, number>;
@@ -89,8 +106,9 @@ export class ProjectView {
   /** Folders in the file list that the person opened or closed. */
   readonly folds = new Map<string, boolean>();
 
-  constructor(readonly graph: CodeGraph, files: { path: string; text: string }[]) {
-    this.texts = new Map(files.map((f) => [f.path, f.text]));
+  constructor(readonly graph: CodeGraph, readonly source: { path: string; text: string }[], readonly change: ProjectChange | null = null) {
+    this.texts = new Map(source.map((f) => [f.path, f.text]));
+    this.changeOf = new Map((change?.changes ?? []).filter((c) => c.id !== undefined).map((c) => [c.id!, c]));
     this.labels = uniqueLabels(graph.files);
     this.favorites = new Map(this.fileLinks(Infinity).files.map((f, i) => [f, i % COLORS]));
   }

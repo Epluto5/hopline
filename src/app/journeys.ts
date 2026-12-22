@@ -12,6 +12,12 @@ export function leadsTo(id: string, view: ProjectView): Map<string, number> {
   return spread(id, (n) => (view.graph.out.get(n) ?? []).map((e) => e.to));
 }
 
+/** Everything that some test runs, or null when the project has no tests that we can read. */
+export function testedIn(view: ProjectView): Set<string> | null {
+  const tests = [...view.graph.defs.values()].filter((d) => isTestFile(d.file)).map((d) => d.id);
+  return tests.length ? new Set(spread(tests, (n) => (view.graph.out.get(n) ?? []).map((e) => e.to)).keys()) : null;
+}
+
 function spread(from: string | string[], next: (id: string) => string[]): Map<string, number> {
   const starts = [from].flat();
   const steps = new Map(starts.map((id) => [id, 0]));

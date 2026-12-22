@@ -342,6 +342,19 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .call { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; text-decoration: underline 3px var(--line); text-underline-offset: 3px; text-decoration-skip-ink: none; }
 .call:hover { background: color-mix(in srgb, var(--line) 30%, transparent); }
 
+.changed-mark { fill: var(--hop); stroke: var(--ground); stroke-width: 3; }
+.badge { margin-right: 8px; padding: 1px 7px; border-radius: 6px; background: var(--hop); color: var(--pine); font-size: 13px; font-weight: 700; }
+.sign a { color: inherit; font-weight: 600; }
+.source.changed { margin-top: 0; padding-top: 24px; }
+.diff .code-line { padding-left: 0; }
+.diff .code-line .n { width: 40px; padding-right: 8px; }
+.sign-mark { display: inline-block; width: 16px; user-select: none; }
+.code-line.new { background: light-dark(#dcf5d3, #17402b); }
+.code-line.gone { background: light-dark(#fde3df, #4a2320); }
+.code-line.skipped { padding-left: 56px; color: var(--muted); font-style: italic; }
+.removed .source { margin: 0; padding: 0; }
+.details .removed summary { display: flex; justify-content: space-between; gap: 12px; padding: 7px 10px; font: inherit; }
+
 /* Start screen */
 dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0 32px 26px; border: 0; border-radius: 24px; background: var(--panel); color: var(--ink); box-shadow: 0 30px 80px rgb(5 25 20 / 0.45); }
 dialog::backdrop { background: rgb(8 33 28 / 0.6); }
@@ -363,6 +376,12 @@ dialog h3, .level-cards legend, #repo-form label { display: block; margin: 24px 
 .level-cards input:checked + span { background: var(--hop); color: var(--pine); }
 .level-cards input:checked + span small { color: #35594f; }
 .level-cards input:focus-visible + span { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.small { width: min(620px, calc(100vw - 24px)); }
+#change-form label { display: block; margin: 22px 0 10px; font: 600 19px/1.2 var(--title); }
+textarea { display: block; width: 100%; padding: 12px 14px; border: 1px solid var(--outline); border-radius: 12px; background: var(--soft); color: var(--ink); font: 400 14px/1.5 var(--mono); resize: vertical; }
+#change-form .note { margin-top: 10px; }
+#change-form .actions { padding: 16px 0 0; }
+#change-form .primary { background: var(--hop); }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #repo-form > div { display: flex; gap: 8px; }
 #repo-form input { flex: 1; height: 46px; padding: 0 16px; border: 1px solid var(--outline); border-radius: 12px; background: none; }
@@ -386,7 +405,7 @@ dialog > .note { margin-top: 14px; }
   .side-top .primary { grid-area: 1 / 2; min-height: 40px; padding: 0 16px; }
   .finder, .views { grid-column: 1 / -1; }
   .finder > input { font-size: 16px; }
-  .views { grid-template-columns: repeat(3, auto); gap: 4px; }
+  .views { grid-template-columns: repeat(4, auto); gap: 4px; }
   .views button { justify-content: center; gap: 6px; padding: 0 6px; font-size: 13px; white-space: nowrap; }
   .views svg { width: 15px; flex: none; }
   .canvas { flex: none; height: 60vh; }

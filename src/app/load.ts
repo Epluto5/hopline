@@ -1,12 +1,23 @@
 import type { SourceFile } from "../core/analyze";
+import { readHunks, type FilePatch } from "../core/diff";
 import { isConfigFile, isIgnoredDir, languageFor, MAX_FILE_BYTES } from "../core/languages";
 import { plural } from "./dom";
+
+/** A change to show on the map: a pull request, a commit or a diff. */
+export interface ChangeSet {
+  title: string;
+  /** Who made it, and where. */
+  detail: string;
+  url?: string;
+  patches: FilePatch[];
+}
 
 export interface Project {
   name: string;
   files: SourceFile[];
   /** Anything left out that the user should know about. */
   note?: string;
+  change?: ChangeSet;
 }
 
 type Progress = (message: string) => void;
@@ -75,15 +86,32 @@ export function fromFileInput(list: FileList): Promise<Project> {
   return readFiles(name, entries);
 }
 
+/** Which change of a repository to show: pull request 12, or a commit. */
+export interface ChangeRef {
+  repo: string;
+  kind: "pull" | "commit";
+  id: string;
+}
+
+/** Accepts the address of a pull request or a commit, `owner/repo#12`, or `owner/repo@1a2b3c4`. */
+export function parseChange(input: string): ChangeRef | null {
+  const text = input.trim();
+  const [, repo, page, id] = text.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(pull|commit)\/(\w+)(?:[/?#.].*)?$/)
+    ?? text.match(/^([\w.-]+\/[\w.-]+)([#@])(\w+)$/) ?? [];
+  if (!repo) return null;
+  const kind = page === "pull" || page === "#" ? "pull" : "commit";
+  return (kind === "pull" ? /^\d+$/ : /^[0-9a-f]{7,40}$/i).test(id) ? { repo, kind, id } : null;
+}
+
 /** Accepts `owner/repo` or a github.com address. */
 export function parseRepo(input: string): string | null {
   const match = input.trim().match(/^(?:https?:\/\/)?(?:www\.)?(?:github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/);
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
-async function githubJson<T>(path: string): Promise<T> {
+async function githubJson<T>(path: string, missing = "GitHub has no public repository with that name."): Promise<T> {
   const response = await fetch(`https://api.github.com/repos/${path}`);
-  if (response.status === 404) throw new Error("GitHub has no public repository with that name.");
+  if (response.status === 404 || response.status === 422) throw new Error(missing);
   if (response.status === 403 || response.status === 429) {
     throw new Error("GitHub limits how many repositories you can load per hour. Try again later, or open a folder.");
   }
@@ -95,10 +123,53 @@ async function githubJson<T>(path: string): Promise<T> {
 export async function loadRepo(repo: string, progress: Progress): Promise<Project> {
   progress(`Looking up ${repo}…`);
   const { default_branch: branch } = await githubJson<{ default_branch: string }>(repo);
+  return download(repo, branch, progress);
+}
+
+interface GithubFile {
+  filename: string;
+  previous_filename?: string;
+  status: string;
+  patch?: string;
+}
+
+const fromGithub = ({ filename: path, previous_filename: from, status, patch }: GithubFile): FilePatch => ({
+  path, ...(from && status === "renamed" && { from }), how: status === "added" || status === "copied" ? "added" : status === "removed" ? "deleted" : "edited",
+  hunks: readHunks((patch ?? "").split("\n")),
+  // GitHub leaves out the patch of a very large file, and of one that was only renamed.
+  ...(patch === undefined && status === "modified" && { isPartial: true }),
+});
+
+const MAX_PAGES = 10;
+
+/** Downloads a repository as it is after a pull request or a commit, along with what that changes. */
+export async function loadChange({ repo, kind, id }: ChangeRef, progress: Progress): Promise<Project> {
+  progress(`Looking up ${kind === "pull" ? `pull request ${id}` : `commit ${id.slice(0, 7)}`} of ${repo}…`);
+  const missing = `GitHub has no ${kind === "pull" ? "pull request" : "commit"} like that in a public repository.`;
+  if (kind === "commit") {
+    const { sha, html_url: url, commit, files } = await githubJson<{ sha: string; html_url: string; commit: { message: string; author: { name: string } }; files: GithubFile[] }>(
+      `${repo}/commits/${id}`, missing);
+    const change = { title: commit.message.split("\n")[0], detail: `Commit ${sha.slice(0, 7)} by ${commit.author.name}`, url, patches: files.map(fromGithub) };
+    return { ...await download(repo, sha, progress), change };
+  }
+  const { title, html_url: url, user, head, changed_files: total } = await githubJson<{ title: string; html_url: string; user: { login: string } | null; head: { sha: string }; changed_files: number }>(
+    `${repo}/pulls/${id}`, missing);
+  const pages = Math.min(MAX_PAGES, Math.ceil(total / 100));
+  const files = (await Promise.all(Array.from({ length: pages }, (_, i) => githubJson<GithubFile[]>(`${repo}/pulls/${id}/files?per_page=100&page=${i + 1}`)))).flat();
+  const project = await download(repo, head.sha, progress);
+  const cut = total > files.length ? `Showing ${files.length} of the ${total} files that it changes.` : "";
+  return {
+    ...project, note: [project.note, cut].filter(Boolean).join(" ") || undefined,
+    change: { title, detail: `Pull request ${id}${user ? ` by ${user.login}` : ""}`, url, patches: files.map(fromGithub) },
+  };
+}
+
+/** `ref` is a branch or a commit. */
+async function download(repo: string, ref: string, progress: Progress): Promise<Project> {
   const { tree, truncated } = await githubJson<{
     tree: { path: string; type: string; size?: number }[];
     truncated: boolean;
-  }>(`${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+  }>(`${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
 
   const code = tree.filter((e) => e.type === "blob" && isWanted(e.path));
   const small = code.filter((e) => (e.size ?? 0) <= MAX_FILE_BYTES);
@@ -109,7 +180,7 @@ export async function loadRepo(repo: string, progress: Progress): Promise<Projec
   async function worker() {
     while (next < kept.length) {
       const { path } = kept[next++];
-      const url = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${path.split("/").map(encodeURIComponent).join("/")}`;
+      const url = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(ref)}/${path.split("/").map(encodeURIComponent).join("/")}`;
       const response = await fetch(url).catch(() => null);
       if (response?.ok) files.push({ path, text: await response.text() });
       else failed++;

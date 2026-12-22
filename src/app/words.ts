@@ -1,3 +1,5 @@
+import type { Change } from "../core/diff";
+
 export type Level = "beginner" | "intermediate" | "pro";
 
 export const LEVELS: { id: Level; name: string; hint: string; sample: string }[] = [
@@ -44,6 +46,15 @@ export interface Words {
   noRoute: string;
   tour: string;
   tourIntro: string;
+  changes: string;
+  changesIntro: string;
+  changedParts: string;
+  affected: string;
+  untested: string;
+  legendChanges: string;
+  diff: string;
+  /** What happened to each function in a change. */
+  how: Record<Change["how"], string>;
 }
 
 export const WORDS: Record<Level, Words> = {
@@ -82,6 +93,14 @@ export const WORDS: Record<Level, Words> = {
     noRoute: "Neither one leads to the other, as far as we can see.",
     tour: "Take the tour",
     tourIntro: "New here? See the pieces that matter most, one at a time.",
+    changes: "What changed",
+    changesIntro: "See what a change does, and what else could notice.",
+    changedParts: "Changed pieces",
+    affected: "Could be affected",
+    untested: "No automatic check runs these",
+    legendChanges: "Boxes in dark green hold the changes. Numbers count the other pieces in each file that could be affected.",
+    diff: "What changed here",
+    how: { changed: "changed", new: "new", removed: "removed", moved: "moved", renamed: "renamed" },
   },
   intermediate: {
     search: "Find a function or file",
@@ -118,6 +137,14 @@ export const WORDS: Record<Level, Words> = {
     noRoute: "No chain of calls connects them, as far as we can trace.",
     tour: "Take the tour",
     tourIntro: "New to this code? Start with the functions that matter most.",
+    changes: "What changed",
+    changesIntro: "See which functions a change edits, and what depends on them.",
+    changedParts: "Changed functions",
+    affected: "Could be affected",
+    untested: "Not reached by any test",
+    legendChanges: "Dark green files hold the changes. Numbers count the other functions in each file that could be affected.",
+    diff: "What changed here",
+    how: { changed: "changed", new: "new", removed: "removed", moved: "moved", renamed: "renamed" },
   },
   pro: {
     search: "Find a symbol or file",
@@ -154,5 +181,13 @@ export const WORDS: Record<Level, Words> = {
     noRoute: "No static call path in either direction.",
     tour: "Tour",
     tourIntro: "Main entry point, then the highest fan-in across files.",
+    changes: "Diff",
+    changesIntro: "Changed symbols and their transitive callers.",
+    changedParts: "Changed symbols",
+    affected: "Transitive callers",
+    untested: "No test reaches these",
+    legendChanges: "Dark: files in the diff. Counts: transitive callers per file.",
+    diff: "Diff",
+    how: { changed: "M", new: "A", removed: "D", moved: "moved", renamed: "renamed" },
   },
 };

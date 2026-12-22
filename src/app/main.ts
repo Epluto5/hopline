@@ -6,18 +6,19 @@ import pythonUrl from "tree-sitter-python/tree-sitter-python.wasm?url";
 import tsxUrl from "tree-sitter-typescript/tree-sitter-tsx.wasm?url";
 import typescriptUrl from "tree-sitter-typescript/tree-sitter-typescript.wasm?url";
 import { Analyzer } from "../core/analyze";
-import type { LanguageId } from "../core/languages";
+import { compare, matchVersions, readDiff } from "../core/diff";
+import { languageFor, type LanguageId } from "../core/languages";
 import { byId, h, plural } from "./dom";
 import { example } from "./example";
 import { titleOf } from "./explain";
 import { findRoutes, planTour, type TourStop } from "./journeys";
 import { keepFolder, keptFolder } from "./keep";
-import { canPickFolder, fromFileInput, loadRepo, parseRepo, pickFolder, type Project } from "./load";
+import { canPickFolder, fromFileInput, loadChange, loadRepo, parseChange, parseRepo, pickFolder, type ChangeRef, type Project } from "./load";
 import { CallMap, fontsReady } from "./map";
 import {
-  folderSteps, moveThrough, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
+  folderSteps, moveThrough, renderChanges, renderDetails, renderFiles, renderImpact, renderResults, renderRoute, renderSummary, renderTour, renderTrail,
 } from "./panels";
-import { ProjectView, type Folder, type Mode } from "./state";
+import { ProjectView, type Folder, type Mode, type ProjectChange } from "./state";
 import { LEVELS, WORDS, type Level } from "./words";
 import "./fonts.css";
 import "./style.css";
@@ -46,11 +47,14 @@ interface OpenProject {
   view: ProjectView;
   name: string;
   source: Place["source"];
+  /** For a pull request or a commit: the part of the address that says which. */
+  ref: ChangeRef | null;
   tour: TourStop[];
 }
 
 const LEVEL_KEY = "hopline-level";
 const STOP: Mode = { t: "stop" };
+const CHANGES: Spot = { trail: [], mode: { t: "changes" } };
 const EXAMPLE_START: Spot = { trail: ["app/load.ts#loadRepo"], mode: STOP };
 const MAX_TRAIL = 8;
 
@@ -62,6 +66,8 @@ const tests = byId<HTMLInputElement>("tests");
 const status = byId("status");
 const repoInput = byId<HTMLInputElement>("repo");
 const start = byId<HTMLDialogElement>("start");
+const changeDialog = byId<HTMLDialogElement>("change");
+const changeInput = byId<HTMLTextAreaElement>("change-input");
 
 /** Every project opened since the page loaded, by its key in the browser history. */
 const projects = new Map<string, OpenProject>();
@@ -116,7 +122,8 @@ function draw() {
   };
   empty.hidden = true;
   depth.hidden = !id || !(mode.t === "stop" || mode.t === "tour");
-  const isOverview = !id && mode.t !== "route";
+  const isOverview = !id && mode.t !== "route" && mode.t !== "changes";
+  byId("changes").ariaPressed = String(mode.t === "changes");
   grouping.hidden = !isOverview || !view.tree().folders.length;
   byId("overview").ariaPressed = String(isOverview);
   byId("route").ariaPressed = String(mode.t === "route");
@@ -132,6 +139,12 @@ function draw() {
     else map.showFiles(view);
     const onlyBack = !!id && !!to && id !== to && !routes.length && findRoutes(to, id, view, 1).length > 0;
     renderRoute(details, view, { from: id, to, routes, pick: routes[pick] ? pick : 0, onlyBack }, level, select, show);
+  } else if (mode.t === "changes") {
+    const changed = [...view.changeOf.keys()].filter((id) => view.shows(view.graph.defs.get(id)!));
+    const { shown, total } = map.showFiles(view, { changed });
+    if (shown) legend.push(words.legendChanges);
+    if (shown < total) legend.push(`Showing ${shown} of ${total} files.`);
+    renderChanges(details, view, level, select, openChanges);
   } else if (id && mode.t === "impact") {
     const { shown, total } = map.showFiles(view, { changed: [id] });
     legend.push(words.legendImpact);
@@ -178,18 +191,19 @@ function showResults(open: boolean) {
 
 /** Ids are encoded, so `=` and `&` are free to mark the other modes. */
 function address(): string {
-  const { source, name } = projects.get(current)!;
+  const { source, name, ref } = projects.get(current)!;
   const id = selected() ? encodeURIComponent(selected()!) : "";
   const hash = mode.t === "tour" ? `tour=${mode.at + 1}` : mode.t === "impact" ? `impact=${id}`
     : mode.t === "route" ? `route=${id}&${mode.to ? encodeURIComponent(mode.to) : ""}`
-    : mode.t === "folder" ? `folder=${encodeURIComponent(mode.path)}` : mode.t === "files" ? "files=all" : id;
-  return `${location.pathname}${source === "repo" ? `?repo=${name}` : ""}${hash ? `#${hash}` : ""}`;
+    : mode.t === "folder" ? `folder=${encodeURIComponent(mode.path)}` : mode.t === "files" ? "files=all" : mode.t === "changes" ? "changes=all" : id;
+  return `${location.pathname}${source === "repo" ? `?repo=${name}${ref ? `&${ref.kind}=${ref.id}` : ""}` : ""}${hash ? `#${hash}` : ""}`;
 }
 
 function readAddress(): Spot {
-  const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route|folder|files)=)?(.*)$/) ?? [];
+  const [, kind, rest] = location.hash.match(/^#(?:(tour|impact|route|folder|files|changes)=)?(.*)$/) ?? [];
   const [first = "", second = ""] = (rest ?? "").split("&").map(decodeURIComponent);
   if (kind === "folder") return { trail: [], mode: { t: "folder", path: first } };
+  if (kind === "changes") return { trail: [], mode: { t: "changes" } };
   if (kind === "files") return { trail: [], mode: { t: "files" } };
   const trail = first && kind !== "tour" ? [first] : [];
   if (kind === "tour") return { trail, mode: { t: "tour", at: Math.max(0, Number(first) - 1 || 0) } };
@@ -203,7 +217,7 @@ function locate({ view, tour }: OpenProject, spot: Spot): Spot {
   const { mode } = spot;
   if (mode.t === "tour") return tour[mode.at] ? { trail: [tour[mode.at].id], mode } : { trail, mode: STOP };
   if (mode.t === "route") return { trail, mode: { ...mode, to: (mode.to && findId(view, mode.to)) ?? null } };
-  if (mode.t === "files") return { trail: [], mode };
+  if (mode.t === "files" || (mode.t === "changes" && view.change)) return { trail: [], mode };
   if (mode.t === "folder") return { trail: [], mode: view.folder(mode.path) ? mode : STOP };
   return { trail, mode: trail.length ? mode : STOP };
 }
@@ -251,22 +265,32 @@ function show(id: string | null, next: Mode) {
 const findId = (project: ProjectView, wanted: string) =>
   [...project.graph.defs.keys()].find((id) => id === wanted || id.startsWith(`${wanted}@`));
 
-async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: Spot = { trail: [], mode: STOP }, remember: "push" | "replace" = "push", key?: string) {
+async function open(source: Place["source"], load: () => Promise<Project | null>, wanted: Spot = { trail: [], mode: STOP }, remember: "push" | "replace" = "push", key?: string, ref: ChangeRef | null = null) {
   const turn = ++loading;
   try {
     const project = await load();
     if (!project || turn !== loading) return;
     say(`Reading ${plural(project.files.length, "file")}…`);
-    const graph = await analyzer.analyze(project.files, (done, total) => {
+    const versions = project.change ? matchVersions(project.files, project.change.patches) : null;
+    const files = versions?.files ?? project.files;
+    const graph = await analyzer.analyze(files, (done, total) => {
       if (turn === loading) say(`Reading ${done} of ${total} files…`);
     });
+    let change: ProjectChange | null = null;
+    if (project.change && versions) {
+      const { patches, ...about } = project.change;
+      change = {
+        ...about, changes: await compare(versions, (file) => analyzer.parse(file)), unknown: versions.unknown,
+        otherFiles: patches.filter((p) => !languageFor(p.path)).length,
+      };
+    }
     await fontsReady();
     if (turn !== loading) return;
     current = key ?? `${performance.timeOrigin}-${turn}`;
     if (source === "folder" && !key) void keepFolder(current, project);
-    const opened = new ProjectView(graph, project.files);
+    const opened = new ProjectView(graph, files, change);
     opened.includeTests = tests.checked;
-    projects.set(current, { view: opened, name: project.name, source, tour: planTour(opened) });
+    projects.set(current, { view: opened, name: project.name, source, ref, tour: planTour(opened) });
     say(project.note ?? "");
     visit(wanted, remember);
   } catch (error) {
@@ -278,6 +302,29 @@ const openExample = (wanted = EXAMPLE_START, remember: "push" | "replace" = "pus
   open("example", async () => example, wanted, remember);
 const openRepo = (repo: string, wanted?: Spot, remember: "push" | "replace" = "push") =>
   open("repo", () => loadRepo(repo, say), wanted, remember);
+const openChange = (ref: ChangeRef, wanted: Spot = CHANGES, remember: "push" | "replace" = "push") =>
+  open("repo", () => loadChange(ref, say), wanted, remember, undefined, ref);
+
+/** Shows a change to the open project, or opens a pull request. Returns what is wrong with the input, if anything. */
+function takeChange(input: string): string | null {
+  const ref = parseChange(input);
+  if (ref) {
+    void openChange(ref);
+    return null;
+  }
+  const patches = readDiff(input);
+  if (!patches.length) return "That is neither a link to a pull request or a commit, nor a diff.";
+  const project = projects.get(current);
+  if (!project) return "Open the project that this diff belongs to first.";
+  const { source: files } = project.view;
+  const { before, added, deleted, unknown } = matchVersions(files, patches);
+  if (!before.size && !added.length && !deleted.length) {
+    return unknown.length ? `This diff doesn’t match the code in ${project.name}. Is it from another version?` : `None of the files in this diff are in ${project.name}.`;
+  }
+  const change = { title: "Your change", detail: `A diff of ${plural(patches.length, "file")}`, patches };
+  void open("folder", async () => ({ name: project.name, files, change }), CHANGES);
+  return null;
+}
 
 function saveLevel() {
   try {
@@ -297,7 +344,7 @@ function setLevel(next: Level) {
 function applyLevel() {
   const words = WORDS[level];
   search.placeholder = search.ariaLabel = words.search;
-  for (const [id, text] of [["overview", words.allFiles], ["route", words.route], ["tour", words.tour]]) byId(id).querySelector("span")!.textContent = text;
+  for (const [id, text] of [["overview", words.allFiles], ["route", words.route], ["tour", words.tour], ["changes", words.changes]]) byId(id).querySelector("span")!.textContent = text;
   byId("tests-label").textContent = words.tests;
   byId("depth-label").textContent = words.depth;
   for (const input of document.querySelectorAll<HTMLInputElement>(".levels input, .level-cards input")) input.checked = input.value === level;
@@ -314,11 +361,13 @@ function openStart() {
 }
 
 byId("open").onclick = openStart;
-byId("start-close").onclick = () => start.close();
-start.onclick = (event) => {
-  // The backdrop belongs to the dialog element itself.
-  if (event.target === start) start.close();
-};
+for (const dialog of [start, changeDialog]) {
+  dialog.querySelector<HTMLElement>(".close")!.onclick = () => dialog.close();
+  dialog.onclick = (event) => {
+    // The backdrop belongs to the dialog element itself.
+    if (event.target === dialog) dialog.close();
+  };
+}
 start.onclose = () => saveLevel();
 byId("open-example").onclick = () => {
   start.close();
@@ -342,6 +391,11 @@ byId<HTMLInputElement>("folder-input").onchange = (event) => {
 };
 byId("repo-form").onsubmit = (event) => {
   event.preventDefault();
+  const ref = parseChange(repoInput.value);
+  if (ref) {
+    start.close();
+    return void openChange(ref);
+  }
   const repo = parseRepo(repoInput.value);
   byId("repo-error").textContent = repo ? "" : "Write it as owner/repo, or paste a github.com address.";
   if (!repo) return repoInput.focus();
@@ -351,6 +405,29 @@ byId("repo-form").onsubmit = (event) => {
 byId("overview").onclick = () => select(null);
 byId("tour").onclick = () => show(null, { t: "tour", at: 0 });
 byId("route").onclick = () => show(selected(), { t: "route", to: null, pick: 0 });
+function openChanges() {
+  byId("change-error").textContent = "";
+  changeInput.value = "";
+  changeDialog.showModal();
+}
+byId("changes").onclick = () => (view()?.change && mode.t !== "changes" ? show(null, CHANGES.mode) : openChanges());
+const tryChange = (input: string) => {
+  const problem = takeChange(input);
+  byId("change-error").textContent = problem ?? "";
+  if (problem) changeInput.focus();
+  else changeDialog.close();
+};
+byId("change-form").onsubmit = (event) => {
+  event.preventDefault();
+  tryChange(changeInput.value);
+};
+byId("change-file").onclick = () => byId("change-file-input").click();
+byId<HTMLInputElement>("change-file-input").onchange = async (event) => {
+  const input = event.target as HTMLInputElement;
+  const text = await input.files?.[0]?.text();
+  input.value = "";
+  if (text !== undefined) tryChange(text);
+};
 depth.onchange = draw;
 grouping.onchange = () => show(null, grouping.querySelector<HTMLInputElement>(":checked")!.value === "files" ? { t: "files" } : { t: "folder", path: "" });
 byId("zoom-in").onclick = () => map.zoomBy(1.35);
@@ -382,7 +459,7 @@ addEventListener("pointerdown", (event) => {
 });
 addEventListener("keydown", () => (usedKeyboard = true), { capture: true });
 addEventListener("keydown", (event) => {
-  if (event.key === "/" && !start.open && !(event.target as HTMLElement).matches("input:not([type=radio], [type=checkbox])")) {
+  if (event.key === "/" && !document.querySelector("dialog[open]") && !(event.target as HTMLElement).matches("textarea, input:not([type=radio], [type=checkbox])")) {
     event.preventDefault();
     search.focus();
   }
@@ -391,7 +468,10 @@ addEventListener("keydown", (event) => {
 /** Opens the project that a history entry belongs to, if the browser can get to it again. */
 async function restore(place: Place | null) {
   const wanted = place ?? readAddress();
-  const repo = parseRepo(new URLSearchParams(location.search).get("repo") ?? "");
+  const query = new URLSearchParams(location.search);
+  const repo = parseRepo(query.get("repo") ?? "");
+  const ref = repo && parseChange(query.has("pull") ? `${repo}#${query.get("pull")}` : `${repo}@${query.get("commit")}`);
+  if (ref) return openChange(ref, place || location.hash ? wanted : undefined, "replace");
   if (repo) return openRepo(repo, wanted, "replace");
   if (place?.source !== "folder") return openExample(place || location.hash ? wanted : undefined, "replace");
   const turn = ++loading;

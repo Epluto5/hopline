@@ -1,9 +1,11 @@
+import { dedent, diffLines, type Change, type DiffLine } from "../core/diff";
 import { languageFor } from "../core/languages";
 import type { Def, Edge, TouchKind } from "../core/model";
+import { isTestFile } from "../core/resolve";
 import { basename, h, plural } from "./dom";
 import { explain, originNote, type Explanation, reachOf, titleOf, TOUCH_KINDS, touchName } from "./explain";
 import { highlight } from "./highlight";
-import { affectedBy, type TourStop } from "./journeys";
+import { affectedBy, testedIn, type TourStop } from "./journeys";
 import type { Folder, Mode, ProjectView } from "./state";
 import { WORDS, type Level } from "./words";
 
@@ -86,7 +88,7 @@ export function renderFiles(root: HTMLElement, view: ProjectView, selected: stri
 }
 
 /** One stop on a strip map. `where` says what is useful to know about its place. */
-function stop(view: ProjectView, def: Def, where: string, level: Level, select: Select, edge?: Edge) {
+function stop(view: ProjectView, def: Def, where: string, level: Level, select: Select, edge?: Edge, badge?: string) {
   const words = WORDS[level];
   const likely = edge && !edge.certain;
   const handoff = edge?.handoff;
@@ -95,7 +97,7 @@ function stop(view: ProjectView, def: Def, where: string, level: Level, select: 
     title: `${def.file}:${def.startLine}`, onclick: () => select(def.id),
   },
     h("span", { className: "name" }, titleOf(def, level)),
-    h("span", { className: "where" }, where,
+    h("span", { className: "where" }, badge && h("b", { className: "badge" }, badge), where,
       likely && h("em", { title: words.likelyHint }, words.likely), handoff && h("em", { title: words.handoffHint }, words.handoff)));
 }
 
@@ -156,6 +158,96 @@ function sourceView(def: Def, view: ProjectView, level: Level, select: Select): 
   return section;
 }
 
+/** Unchanged lines to show around each change. */
+const AROUND = 3;
+
+/** Two versions of some code as one text, with what went and what came marked. */
+function diffView(before: string, after: string, firstLine: number, file: string) {
+  const language = languageFor(file) === "python" ? "python" : "javascript";
+  const [old, now] = [before, after].map((text) => highlight(text, language));
+  const lines = after ? diffLines(before, after) : before.split("\n").map((text): DiffLine => ({ how: "gone", text }));
+  const near = lines.map((_, i) => lines.slice(Math.max(0, i - AROUND), i + AROUND + 1).some((l) => l.how !== "same"));
+  const pre = h("pre", { tabIndex: 0, className: "diff" });
+  let [i, j] = [0, 0];
+  let hidden = 0;
+  const showHidden = () => {
+    if (hidden) pre.append(h("span", { className: "code-line skipped" }, `${plural(hidden, "line")} unchanged\n`));
+    hidden = 0;
+  };
+  lines.forEach(({ how }, k) => {
+    const tokens = how === "gone" ? old[i] : now[j];
+    const n = how === "gone" ? "" : String(firstLine + j);
+    if (how !== "new") i++;
+    if (how !== "gone") j++;
+    if (!near[k]) return void hidden++;
+    showHidden();
+    pre.append(h("span", { className: `code-line ${how}` }, h("span", { className: "n" }, n),
+      h("span", { className: "sign-mark" }, how === "new" ? "+" : how === "gone" ? "−" : " "),
+      ...(tokens ?? []).map((t) => (t.kind && t.kind !== "name" ? h("span", { className: t.kind }, t.text) : t.text)), "\n"));
+  });
+  showHidden();
+  return pre;
+}
+
+/** The code of a function as it is now. */
+const codeOf = (def: Def, view: ProjectView) => dedent((view.texts.get(def.file) ?? "").split(/\r?\n/).slice(def.startLine - 1, def.endLine));
+
+/** What a change did to this function. */
+function changeSection(def: Def, change: Change, view: ProjectView, level: Level, show: Show) {
+  const { how, before, was } = change;
+  const text = how === "new" ? "It’s new." : how === "moved" ? `It moved here from ${was}, with the same code.`
+    : how === "renamed" ? `It was called ${was}. The rest is the same.` : "";
+  const after = def.kind === "module" ? view.texts.get(def.file) ?? "" : codeOf(def, view);
+  return h("section", { className: "source changed" }, h("h3", {}, WORDS[level].diff), text && note(text),
+    before !== undefined && diffView(before, after, def.startLine, def.file),
+    h("div", { className: "actions" }, h("button", { type: "button", onclick: () => show(null, { t: "changes" }) }, "See the whole change")));
+}
+
+/** Lists what a pull request, a commit or a diff changes, and what depends on that. */
+export function renderChanges(root: HTMLElement, view: ProjectView, level: Level, select: Select, another: () => void) {
+  const words = WORDS[level];
+  const { title, detail, url, changes, unknown, otherFiles } = view.change!;
+  const news = changes.filter((c) => !c.isPart);
+  const here = news.filter((c) => c.id !== undefined).map((c) => ({ change: c, def: view.graph.defs.get(c.id!)! }));
+  const removed = news.filter((c) => c.id === undefined);
+  const affected = [...affectedBy([...view.changeOf.keys()], view).keys()].map((id) => view.graph.defs.get(id)!).filter((d) => view.shows(d));
+  const tested = testedIn(view);
+  const untested = tested ? here.filter(({ def }) => /function|method/.test(def.kind) && !isTestFile(def.file) && !tested.has(def.id)) : [];
+  const unit = level === "beginner" ? "piece" : "function";
+  const show = ({ def, change }: (typeof here)[number]) =>
+    stop(view, def, view.labelOf(def.file), level, select, undefined, words.how[change.how]);
+  // A file's own code is mostly imports, so it comes after its functions.
+  const order = (a: Def, b: Def) => a.file.localeCompare(b.file) || Number(a.kind === "module") - Number(b.kind === "module") || a.startLine - b.startLine;
+
+  root.replaceChildren(
+    header(title, [detail, ...(url ? [" · ", h("a", { href: url, target: "_blank", rel: "noreferrer" }, "Open on GitHub")] : [])]),
+    h("section", { className: "impact" }, ...figures({
+      figures: [
+        [news.length, `${plural(news.length, unit).replace(/^\S+ /, "")} changed`],
+        [affected.length, level === "beginner" ? "others could notice" : "others depend on them"],
+        ...(tested ? [[untested.length, level === "beginner" ? "without a check" : "not reached by a test"] as [number, string]] : []),
+      ],
+    } as Explanation["impact"])),
+    news.length ? strip(words.changedParts, here.sort((a, b) => order(a.def, b.def)).map(show))
+      : h("section", {}, note("It changes no functions that we can read.")),
+    ...(removed.length ? [h("section", { className: "removed" }, h("h3", {}, "Removed", h("span", { className: "count" }, String(removed.length))),
+      ...removed.map((c) => h("details", { className: "source" }, h("summary", {}, h("span", { className: "name" }, c.qualname), h("span", { className: "where" }, c.file)),
+        diffView(c.before ?? "", "", 1, c.file))))] : []),
+    strip(words.affected, affected.map((d) => stop(view, d, view.labelOf(d.file), level, select)),
+      !affected.length && note(level === "beginner" ? "Nothing else, as far as we can see." : "Nothing else that we can trace.")),
+    ...(untested.length ? [strip(words.untested, untested.map(show), note(level === "beginner"
+      ? "We follow the links we can see. A check that works from outside, such as through a website, doesn’t show up here."
+      : "Going by the calls we can trace. Tests that work from outside, such as over HTTP, don’t show up here."))] : []),
+  );
+  const rest = [
+    otherFiles && `It also changes ${plural(otherFiles, "file")} without code that we can read.`,
+    unknown.length && `We couldn’t compare ${unknown.slice(0, 5).join(", ")}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ""}, because the diff doesn’t match.`,
+  ].filter(Boolean);
+  root.append(h("section", {}, rest.length > 0 && note(rest.join(" ")),
+    h("div", { className: "actions" }, h("button", { type: "button", onclick: another }, "Look at another change"))));
+  root.scrollTop = 0;
+}
+
 /** How much a change would touch, as three numbers. */
 const figures = ({ figures, note: text }: Explanation["impact"]) => [
   h("dl", { className: "figures" }, ...figures.map(([n, label]) => h("div", { className: n ? "" : "zero" }, h("dd", {}, n.toLocaleString("en")), h("dt", {}, label)))),
@@ -189,6 +281,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
   for (const { name, line } of view.graph.unplaced.get(id) ?? []) if (!missed.has(name)) missed.set(name, line);
   const { direct, indirect } = reachOf(def, view);
   const origin = originNote(about.origin, def, level);
+  const change = view.changeOf.get(id);
 
   root.replaceChildren(...[
     header(titleOf(def, level), isFile ? [def.file]
@@ -200,6 +293,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
       origin && level !== "pro" && h("p", { className: "origin" }, origin),
       ...about.details.map((text) => h("p", {}, ...rich(text))),
       about.metrics.length > 0 && h("dl", {}, ...about.metrics.map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, value))))),
+    change && changeSection(def, change, view, level, show),
     !isFile && h("section", { className: "impact" }, h("h3", {}, words.impact), ...figures(about.impact),
       h("div", { className: "actions" },
         direct + indirect > 0 && h("button", { type: "button", onclick: () => show(id, { t: "impact" }) }, "Show on the map"),

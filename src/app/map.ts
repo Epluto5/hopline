@@ -209,6 +209,7 @@ export class CallMap {
       if (box.subtitle) group.append(text(box.subtitle, { x: left, y: focus ? 21 : 14.5, class: "subtitle", "text-anchor": anchor }));
       group.setAttribute("aria-label", box.subtitle ? `${box.title}, ${box.subtitle}` : box.title);
       if (box.kind === "folder") group.append(svg("path", { class: "chevron", d: `M${w / 2 - 20},-5 l5,5 l-5,5` }));
+      if (this.view!.changeOf.has(box.id) && box.kind !== "file") group.append(svg("circle", { class: "changed-mark", cx: w / 2 - 3, cy: -h / 2 + 3, r: 7 }));
       const title = svg("title");
       title.textContent = box.id.replace(/@\d+$/, "").replace("#", "\n");
       group.append(title);
