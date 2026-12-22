@@ -119,7 +119,8 @@ export function parsePython(path: string, root: Node): ParsedFile {
     const name = field(node, "name")!.text;
     const def = b.define(name, cls ? "method" : "function", node, ctx);
     if (isProperty) def.isProperty = true;
-    if (cls) cls.cls!.members.set(name, def);
+    // `@name.setter` has the same name as the property. Reading it is the more common use.
+    if (cls && (isProperty || !cls.cls!.members.get(name)?.isProperty)) cls.cls!.members.set(name, def);
     setName(ctx.scope, name, { t: "def", def });
 
     const scope = newScope("function", ctx.scope);

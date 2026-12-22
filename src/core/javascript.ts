@@ -300,7 +300,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
   }
 
   /** Visit a function's parameters and body in a scope of its own. `source` is the module that it receives, if any. */
-  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | null | undefined, source?: string, node: Node = fn) {
+  function visitBody(fn: Node, ctx: Context, owner: Def, thisClass: Def | Map<string, Member> | null | undefined, source?: string, node: Node = fn) {
     const inner: Context = {
       scope: newScope("function", ctx.scope, thisClass),
       owner,
@@ -338,7 +338,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
     return type && { f: "type", type };
   }
 
-  const thisFor = (fn: Node, fallback: Def | null) => (fn.type === "arrow_function" ? undefined : fallback);
+  const thisFor = (fn: Node, fallback: Def | Map<string, Member> | null) => (fn.type === "arrow_function" ? undefined : fallback);
 
   function visitClass(node: Node, ctx: Context, name: string): Def {
     const def = b.define(name, "class", node, ctx);
@@ -397,7 +397,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       if (key && fn) {
         const def = b.define(key.text.replace(/^["']|["']$/g, ""), "method", child, inner, fn);
         members.set(def.name, def);
-        visitBody(fn, inner, def, thisFor(fn, null), undefined, child);
+        visitBody(fn, inner, def, thisFor(fn, members), undefined, child);
         continue;
       }
       const value = child.type === "pair" ? unwrap(field(child, "value")!) : child;
@@ -492,7 +492,7 @@ export function parseJavaScript(path: string, root: Node): ParsedFile {
       const def = b.define(name, isExport ? "function" : "method", node, { ...ctx, prefix: [...ctx.prefix, ...owner] }, fn);
       for (const path of paths) attach(path, def, ctx);
       const cls = scopeOf(main[0], ctx.scope)?.names.get(main[0]);
-      const thisClass = main[1] === "prototype" && cls?.t === "def" ? cls.def : null;
+      const thisClass = main[1] === "prototype" && cls?.t === "def" ? cls.def : main.length === 2 && cls?.t === "object" ? cls.members : null;
       return visitBody(fn, ctx, def, thisFor(fn, thisClass), undefined, node);
     }
 

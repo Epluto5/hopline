@@ -32,7 +32,9 @@ const MAX_NESTING = 80;
 const LIST = /^(list|List|Sequence|MutableSequence|Iterable|Iterator|AsyncIterable|AsyncIterator|Generator|AsyncGenerator|IterableIterator|Collection|Container|set|Set|MutableSet|AbstractSet|FrozenSet|frozenset|deque|Deque|Array|ReadonlyArray|ReadonlySet|WeakSet|KeysView|ValuesView)$/;
 const MAP = /^(dict|Dict|Mapping|MutableMapping|defaultdict|DefaultDict|OrderedDict|Map|ReadonlyMap|WeakMap|WeakKeyDictionary|WeakValueDictionary|Record)$/;
 const SAME = /^(copy|slice|filter|concat|reverse|toReversed|sort|toSorted|splice|toSpliced|union|difference|intersection|flat|add|__iter__|__copy__)$/;
-const ONE = /^(get|pop|popleft|popitem|setdefault|shift|at|find|findLast|next|__getitem__)$/;
+/** Library things that hold one thing of ours: `ContextVar[Session]`. */
+const HOLDER = /^(ContextVar|Queue|SimpleQueue|LifoQueue|PriorityQueue|Future|Task|WeakRef|MutableRefObject|RefObject|ShallowRef|Ref)$/;
+const ONE = /^(get|get_nowait|result|deref|pop|popleft|popitem|setdefault|shift|at|find|findLast|next|__getitem__)$/;
 
 export interface Values {
   lookup(path: string[], scope: Scope): Value;
@@ -144,7 +146,7 @@ export function makeValues(byPath: Map<string, ParsedFile>, finder: ModuleFinder
     if (value.t !== "external") return UNKNOWN;
     if (args.length) {
       if (/^(tuple|Tuple)$/.test(name)) return args[1]?.path[0] === undefined || args.length < 2 ? { t: "many", each: part(0) } : { t: "row", parts: args.map((_, i) => part(i)) };
-      if (LIST.test(name)) return { t: "many", each: part(0) };
+      if (HOLDER.test(name) || LIST.test(name)) return { t: "many", each: part(0) };
       if (MAP.test(name)) return { t: "many", each: part(0), value: part(1) };
       if (/^([Tt]ype)$/.test(name)) return whole(find(args[0].path, args[0].scope, depth + 1));
     }
@@ -333,7 +335,8 @@ export function makeValues(byPath: Map<string, ParsedFile>, finder: ModuleFinder
         return classMember(value.cls, name, depth, true);
       case "many":
       case "row":
-        return { t: "way", of: value, name };
+        // `const box = useRef<Box>()` keeps it in `box.current`.
+        return name === "current" && value.t === "many" ? value.each() : { t: "way", of: value, name };
       case "either": {
         // Any of them can turn up here, but only some have this member.
         const found = value.options.map((o) => member(o, name, depth + 1)).filter((v) => v.t !== "unknown" && v.t !== "external");
@@ -351,6 +354,7 @@ export function makeValues(byPath: Map<string, ParsedFile>, finder: ModuleFinder
     if (name === "this" || name === "super" || name === "Self") {
       let s: Scope | null = scope;
       while (s && s.thisClass === undefined) s = s.parent;
+      if (s?.thisObject && name === "this") return { t: "object", members: s.thisObject };
       if (!s?.thisClass) return UNKNOWN;
       return { t: name === "super" ? "super" : "instance", cls: s.thisClass };
     }

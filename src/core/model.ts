@@ -189,6 +189,8 @@ export interface Scope {
   isNarrow?: boolean;
   /** What `this` or `super` refers to here. `undefined` means "ask the parent scope". */
   thisClass?: Def | null;
+  /** What `this` holds in a method of a plain object: `app.start = function () { this.stop() }`. */
+  thisObject?: Map<string, Member>;
 }
 
 export interface Call {

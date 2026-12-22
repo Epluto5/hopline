@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import { docOf, fileDoc, readFunction } from "./facts";
 import { touchOf } from "./meaning";
-import type { Binding, Def, DefKind, Flow, ParsedFile, Scope } from "./model";
+import type { Binding, Def, DefKind, Flow, ParsedFile, Scope, Member } from "./model";
 
 export interface Context {
   scope: Scope;
@@ -13,8 +13,8 @@ export interface Context {
 
 export const line = (node: Node) => node.startPosition.row + 1;
 
-export function newScope(kind: Scope["kind"], parent: Scope | null, thisClass?: Def | null): Scope {
-  return { kind, parent, names: new Map(), thisClass };
+export function newScope(kind: Scope["kind"], parent: Scope | null, owner?: Def | Map<string, Member> | null): Scope {
+  return owner instanceof Map ? { kind, parent, names: new Map(), thisClass: null, thisObject: owner } : { kind, parent, names: new Map(), thisClass: owner };
 }
 
 /** Collects definitions and calls while a language walker visits one file. */
