@@ -108,3 +108,12 @@ test("counts indirect callers once and tests apart", async () => {
   const { view, find } = await setup();
   expect(reachOf(find("build"), view)).toEqual({ direct: 1, indirect: 2, tests: 1, files: 1 });
 });
+
+test("says what a file without a comment holds, and when a function is empty", async () => {
+  const { view } = await setup();
+  const file = [...view.graph.defs.values()].find((d) => d.id === "a.py")!;
+  expect(explain(file, view, "intermediate").lead).toBe("Going by the code, it holds `url_for`, `build` and `clean_up`, among others.");
+  const empty = await graphOf({ "b.py": "def zorb(): pass\n" });
+  const other = new ProjectView(empty, []);
+  expect(explain([...empty.defs.values()].find((d) => d.name === "zorb")!, other, "beginner").lead).toBe("Going by the code, it does nothing by itself, because it’s empty.");
+});

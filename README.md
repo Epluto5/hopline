@@ -48,7 +48,7 @@ A link such as `?repo=owner/repo&pull=12` opens a pull request right away, so yo
 
 Only the strongest links are drawn. Point at a file to see the rest.
 
-A large project opens as a map of its folders. Click one to go inside, and see what it uses and what uses it. Django, with 930 files, takes about 6 seconds to read:
+A large project opens as a map of its folders. Click one to go inside, and see what it uses and what uses it. Django, with 930 files, takes about 8 seconds to read:
 
 ![Hopline showing Django as a map of folders](docs/folders.png)
 

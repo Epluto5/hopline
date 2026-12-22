@@ -208,7 +208,8 @@ export class ProjectView {
     for (const def of this.graph.defs.values()) {
       if (!this.shows(def)) continue;
       const name = squash(def.name);
-      const score = squash(def.qualname) === q ? 0 : name === q ? 1 : name.startsWith(q) ? 2 : name.includes(q) ? 3
+      // With a slash in it, it is a path, so the file itself comes first.
+      const score = query.includes("/") && def.kind === "module" && squash(def.file).includes(q) ? 1 : squash(def.qualname) === q ? 0 : name === q ? 1 : name.startsWith(q) ? 2 : name.includes(q) ? 3
         : squash(`${def.file}${def.qualname}`).includes(q) ? 4 : def.doc && squash(def.doc).includes(q) ? 5
         // The words can be apart: "send email" finds `sendOrderEmail`.
         : hasAll(name) ? 3 : hasAll(squash(def.qualname)) && words.some((w) => name.includes(w)) ? 4

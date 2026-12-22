@@ -1,4 +1,4 @@
-import { Language, Parser } from "web-tree-sitter";
+import { Language, Parser, type Node, type Tree } from "web-tree-sitter";
 import { FileBuilder } from "./builder";
 import { parseJavaScript } from "./javascript";
 import { isConfigFile, languageFor, type LanguageId } from "./languages";
@@ -16,6 +16,32 @@ export interface GrammarSource {
   /** Location of web-tree-sitter.wasm. */
   runtime: string;
   grammar(language: LanguageId): string | Uint8Array | Promise<Uint8Array>;
+}
+
+/** A line that ends a type, and, after any comments, one that starts with `<`. */
+const OPEN_MEMBER = /([\w>\])}])(?=[ \t]*\n(?:[ \t]*(?:\/\/.*|\/\*(?:[^*]|\*(?!\/))*\*\/)?[ \t]*\n)*[ \t]*<)/g;
+
+/** `in` and `out` in front of a type parameter, which the parser doesn't know. */
+const VARIANCE = /((?:^|[<,])[ \t]*)(in[ \t]+out|in|out)(?=[ \t]+[\w$]+(?:[ \t]+extends\b|[ \t]*[,=>]))/gm;
+
+/** How much of the text the parser couldn't read. */
+function unread(node: Node): number {
+  if (!node.hasError) return 0;
+  if (node.type === "ERROR") return node.endIndex - node.startIndex;
+  return node.children.reduce((sum, child) => sum + unread(child), node.isMissing ? 1 : 0);
+}
+
+/**
+ * The parser trips over some TypeScript that is fine. In an interface without semicolons, for one, it reads a member
+ * that starts with `<` as part of the type before it. Then try again with simpler text, where every line stays in place.
+ */
+function parseAgain(parser: Parser, text: string, tree: Tree): Tree {
+  const simpler = text.replace(OPEN_MEMBER, "$1;").replace(VARIANCE, (_, before: string, words: string) => before + " ".repeat(words.length));
+  const other = simpler === text ? null : parser.parse(simpler);
+  if (!other) return tree;
+  const [worse, better] = unread(other.rootNode) < unread(tree.rootNode) ? [tree, other] : [other, tree];
+  worse.delete();
+  return better;
 }
 
 export class Analyzer {
@@ -40,8 +66,10 @@ export class Analyzer {
   async parse(file: SourceFile): Promise<ParsedFile | null> {
     const language = languageFor(file.path);
     if (!language) return null;
-    const tree = (await this.parser(language)).parse(file.text);
+    const parser = await this.parser(language);
+    let tree = parser.parse(file.text);
     if (!tree) return null;
+    if (tree.rootNode.hasError && language.startsWith("t")) tree = parseAgain(parser, file.text, tree);
     try {
       const isPython = language === "python";
       const walk = isPython ? parsePython : parseJavaScript;

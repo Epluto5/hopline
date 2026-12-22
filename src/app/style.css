@@ -261,6 +261,7 @@ mark { background: var(--hop); color: var(--pine); border-radius: 3px; }
 .sign h2 { font-size: 38px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.02; overflow-wrap: anywhere; text-wrap: balance; }
 .sign p { margin-top: 8px; font-size: 15px; overflow-wrap: anywhere; }
 .details section { padding: 24px 14px 0; }
+.details > .note { padding: 16px 24px 0; }
 .details h3, .details summary { padding: 0 10px 6px; font: 600 19px/1.2 var(--title); }
 .details section > p { padding: 2px 10px; }
 .about h3 { display: none; }

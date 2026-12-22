@@ -22,6 +22,10 @@ export interface Words {
   noCallers: string;
   noCallees: string;
   moduleCallers: string;
+  /** For a file: what is in it, who uses that, and what makes its own code run. */
+  inside: string;
+  usedByFiles: string;
+  runsFrom: string;
   topLevel: string;
   likely: string;
   likelyHint: string;
@@ -71,6 +75,9 @@ export const WORDS: Record<Level, Words> = {
     noCallers: "Nothing we can see uses this directly. It may be where the program starts, or something else may trigger it.",
     noCallees: "We don’t see it ask any other piece for help.",
     moduleCallers: "This runs by itself when the file is opened.",
+    inside: "What’s inside",
+    usedByFiles: "Files that use it",
+    runsFrom: "What starts its own code",
     topLevel: "Runs when the file opens",
     likely: "probably",
     likelyHint: "We matched this by its name, so it’s a good guess, not a certainty.",
@@ -115,6 +122,9 @@ export const WORDS: Record<Level, Words> = {
     noCallers: "No callers found. It may be an entry point, a callback, or unused.",
     noCallees: "Nothing else in this project.",
     moduleCallers: "This code runs when the file is loaded.",
+    inside: "What’s inside",
+    usedByFiles: "Files that call it",
+    runsFrom: "What runs its top-level code",
     topLevel: "Code outside functions",
     likely: "likely",
     likelyHint: "Linked by method name only: no other method in the project has this name.",
@@ -159,6 +169,9 @@ export const WORDS: Record<Level, Words> = {
     noCallers: "No static callers. Entry point, callback, dynamic dispatch, or dead code.",
     noCallees: "No in-project callees.",
     moduleCallers: "Evaluated at import.",
+    inside: "Definitions",
+    usedByFiles: "Dependent files",
+    runsFrom: "Module scope",
     topLevel: "Module scope",
     likely: "inferred",
     likelyHint: "Receiver type unknown; matched on a method name that is unique in the project.",

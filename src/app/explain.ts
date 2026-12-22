@@ -156,7 +156,10 @@ const SHORT: Record<string, string> = {
 
 /** `req.headers` becomes “headers”, and `db` becomes “database”. */
 function thing(name: string): string {
-  return `“${plainWords(name.slice(name.lastIndexOf(".") + 1)).split(" ").map((w) => (Object.hasOwn(SHORT, w) ? SHORT[w] : w)).join(" ")}”`;
+  const last = name.slice(name.lastIndexOf(".") + 1);
+  // Splitting `cAT` would leave a loose letter that means nothing.
+  if (/^[a-z][A-Z]{2}|^[a-zA-Z]$/.test(last)) return `“${last}”`;
+  return `“${plainWords(last).split(" ").map((w) => (Object.hasOwn(SHORT, w) ? SHORT[w] : w)).join(" ")}”`;
 }
 
 function describeInputs(facts: Facts, level: Level): string {
@@ -386,10 +389,17 @@ function describeSteps(def: Def, view: ProjectView, level: Level): Explanation["
 /** The one thing that stands out in the code, when neither the author nor the name says what it is for. */
 function standsOut(def: Def, view: ProjectView, level: Level): string {
   const { facts } = def;
-  if (!facts) return "";
   const simple = level === "beginner";
   const say = simple ? thing : code;
   const called = (d: Def) => (simple ? `“${titleOf(d, level)}”` : code(d.qualname));
+  if (def.kind === "module") {
+    // What other code uses most says best what a file is for.
+    const main = view.defsIn(def.file).filter((d) => !view.isInner(d) && !/^__|^constructor$/.test(d.name)).map((d) => ({ d, n: view.callers(d.id).length }))
+      .sort((a, b) => b.n - a.n).slice(0, 3).map(({ d }) => called(d));
+    return main.length ? `${simple ? "is the home of" : "holds"} ${list(main, 3)}${view.defsIn(def.file).length > main.length ? `${main.length > 1 ? "," : ""} among others` : ""}` : "";
+  }
+  if (!facts) return "";
+  if (!facts.steps.length && !view.callees(def.id).length) return simple ? "does nothing by itself, because it’s empty" : "is empty";
   const helpers = view.callees(def.id).filter((e) => !e.handoff && e.to !== def.id).map((e) => view.graph.defs.get(e.to)!);
   const steps = facts.steps.filter((s) => s.kind !== "define");
   if (steps.length === 1 && helpers.length === 1) return `mostly passes the work on to ${called(helpers[0])}`;

@@ -278,3 +278,11 @@ test("knows what a function makes and returns", async () => {
     "store.js:makeStore.save -> store.js:makeStore.load",
   ].sort());
 });
+
+test("reads interfaces without semicolons, where a member can start with <", async () => {
+  const graph = await graphOf({
+    "a.ts": "interface Box<in out T> { value: T }\ninterface Make {\n  (name: string): Box<string>\n\n  /** With options. */\n  <T>(name: string, value: T): Box<T>\n}\nfunction one() { two(); }\nfunction two() {}\n",
+  });
+  expect(graph.filesWithErrors).toEqual([]);
+  expect(links(graph)).toEqual(["a.ts:one -> a.ts:two"]);
+});

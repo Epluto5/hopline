@@ -5,7 +5,7 @@ import { isTestFile } from "../core/resolve";
 import { basename, h, plural } from "./dom";
 import { explain, originNote, type Explanation, reachOf, titleOf, TOUCH_KINDS, touchName } from "./explain";
 import { highlight } from "./highlight";
-import { affectedBy, testedIn, type TourStop } from "./journeys";
+import { affectedBy, leadsTo, testedIn, type TourStop } from "./journeys";
 import type { Folder, Mode, ProjectView } from "./state";
 import { WORDS, type Level } from "./words";
 
@@ -92,6 +92,8 @@ function stop(view: ProjectView, def: Def, where: string, level: Level, select: 
   const words = WORDS[level];
   const likely = edge && !edge.certain;
   const handoff = edge?.handoff;
+  // A file's own code already has the file as its name.
+  if (def.kind === "module" && where === view.labelOf(def.file)) where = words.topLevel;
   return h("button", {
     className: `stop ${view.lineOf(def.file)}${likely ? " likely" : ""}${handoff ? " handoff" : ""}`, type: "button",
     title: `${def.file}:${def.startLine}`, onclick: () => select(def.id),
@@ -294,6 +296,7 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
       ...about.details.map((text) => h("p", {}, ...rich(text))),
       about.metrics.length > 0 && h("dl", {}, ...about.metrics.map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, value))))),
     change && changeSection(def, change, view, level, show),
+    isFile && view.graph.filesWithErrors.includes(def.file) && note("Some of this file uses syntax that we couldn’t read, so parts may be missing here."),
     !isFile && h("section", { className: "impact" }, h("h3", {}, words.impact), ...figures(about.impact),
       h("div", { className: "actions" },
         direct + indirect > 0 && h("button", { type: "button", onclick: () => show(id, { t: "impact" }) }, "Show on the map"),
@@ -301,7 +304,8 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
     about.steps.length > 1 && h("section", { className: "steps" }, h("h3", {}, words.steps),
       h("ol", {}, ...about.steps.map((s) =>
         h("li", {}, h("button", { type: "button", title: "Show it in the code", onclick: () => showLines(s.line, s.endLine) }, h("span", {}, ...rich(s.text))))))),
-    strip(words.callers, callers.map((e) => neighbor(view, e, "in", level, select)),
+    isFile && insideFile(view, def.file, level, select),
+    strip(isFile ? words.runsFrom : words.callers, callers.map((e) => neighbor(view, e, "in", level, select)),
       !callers.length && note(isFile ? words.moduleCallers : words.noCallers),
       hidden > 0 && note(level === "beginner" ? `${plural(hidden, "automatic check")} also ${hidden === 1 ? "uses" : "use"} it.` : `${plural(hidden, "more caller")} in tests.`)),
     strip(words.callees, callees.map((e) => neighbor(view, e, "out", level, select)), !callees.length && note(words.noCallees)),
@@ -312,6 +316,21 @@ export function renderDetails(root: HTMLElement, view: ProjectView, id: string, 
     source,
   ].filter((n): n is HTMLElement => !!n));
   root.scrollTop = 0;
+}
+
+/** What a file holds, the most used first, and which other files use that. */
+function insideFile(view: ProjectView, file: string, level: Level, select: Select) {
+  const words = WORDS[level];
+  const uses = new Map<string, number>();
+  const pieces = view.defsIn(file).filter((d) => !view.isInner(d)).map((def) => {
+    const outside = view.callers(def.id).map((e) => view.graph.defs.get(e.from)!.file).filter((f) => f !== file);
+    for (const f of outside) uses.set(f, (uses.get(f) ?? 0) + 1);
+    return { def, n: view.callers(def.id).length };
+  }).sort((a, b) => b.n - a.n);
+  const others = [...uses].sort((a, b) => b[1] - a[1]).map(([f]) => stop(view, view.graph.defs.get(f)!, "", level, select));
+  return h("div", {},
+    pieces.length > 0 && strip(words.inside, pieces.map(({ def, n }) => stop(view, def, n ? (level === "beginner" ? `used by ${n}` : plural(n, "caller")) : "", level, select))),
+    others.length > 0 && strip(words.usedByFiles, others));
 }
 
 /** Tells about the whole project, or about one folder in it. */
@@ -501,6 +520,7 @@ export function renderRoute(root: HTMLElement, view: ProjectView, plan: RoutePla
 /** Puts the tour's own card above the details of the stop. */
 export function renderTour(root: HTMLElement, view: ProjectView, tour: TourStop[], at: number, level: Level, show: Show, leave: () => void) {
   const { why, count, files } = tour[at];
+  const inner = leadsTo(tour[at].id, view).size;
   const go = (n: number) => show(null, { t: "tour", at: n });
   const unit = plural(count, level === "beginner" ? "other piece" : "other function");
   const isFirst = why === "start";
@@ -508,6 +528,8 @@ export function renderTour(root: HTMLElement, view: ProjectView, tour: TourStop[
     ? level === "pro" ? `${isFirst ? "Likely entry point" : "Entry point of a separate program"}: no callers in the core code, reaches ${count} functions in ${plural(files, "file")}.`
       : `${!isFirst ? "Another part of the project starts here, separate from the first."
         : level === "beginner" ? "The program most likely starts here." : "This is most likely the main entry point."} It sets off ${unit}, in ${plural(files, "file")}.`
+    // With only a few users, it is here for how much it does.
+    : count < 3 && inner > 2 ? (level === "pro" ? `Reaches ${inner} functions. Fan-in ${count}.` : `Much of the work happens from here. It sets off ${plural(inner, level === "beginner" ? "other piece" : "other function")}.`)
     : level === "pro" ? `Fan-in ${count}, from ${plural(files, "file")}.`
     : `${unit[0].toUpperCase() + unit.slice(1)} in ${plural(files, "file")} ${count === 1 ? "relies" : "rely"} on this one, so it’s worth knowing early.`;
   const last = at === tour.length - 1;
